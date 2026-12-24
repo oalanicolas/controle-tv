@@ -3,6 +3,31 @@ import SwiftUI
 struct MainRemoteView: View {
     @ObservedObject var viewModel: RemoteViewModel
     @ObservedObject var store: TVStore
+    @StateObject private var hardwareVolume = HardwareVolumeInterceptor()
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var hardwareVolumeShouldRun: Bool {
+        hardwareVolume.isEnabled
+            && scenePhase == .active
+            && !viewModel.showWidgetPreview
+            && !viewModel.showDiscoverySheet
+            && !viewModel.showKeyboardSheet
+            && !viewModel.showNumberPadSheet
+            && !viewModel.showTransportSheet
+            && !viewModel.showInputPickerSheet
+            && !viewModel.showCloudAccountsSheet
+            && store.selectedTV != nil
+    }
+
+    private func syncHardwareVolume() {
+        let stored = (UserDefaults.standard.object(forKey: HardwareVolumeInterceptor.enabledKey) as? Bool) ?? true
+        if hardwareVolume.isEnabled != stored { hardwareVolume.isEnabled = stored }
+        if hardwareVolumeShouldRun {
+            hardwareVolume.activate()
+        } else {
+            hardwareVolume.deactivate()
+        }
+    }
 
     var body: some View {
         if viewModel.showWidgetPreview {
@@ -71,6 +96,20 @@ struct MainRemoteView: View {
                 }
             }
         }
+        .onAppear {
+            hardwareVolume.setHandler { direction in
+                switch direction {
+                case .up: viewModel.press(.volumeUp)
+                case .down: viewModel.press(.volumeDown)
+                case .none: break
+                }
+            }
+            syncHardwareVolume()
+        }
+        .onDisappear { hardwareVolume.deactivate() }
+        .onChange(of: scenePhase) { _, _ in syncHardwareVolume() }
+        .onChange(of: hardwareVolume.isEnabled) { _, _ in syncHardwareVolume() }
+        .onChange(of: hardwareVolumeShouldRun) { _, _ in syncHardwareVolume() }
         .sheet(isPresented: $viewModel.showDiscoverySheet) {
             TVDiscoverySheet(
                 viewModel: viewModel,

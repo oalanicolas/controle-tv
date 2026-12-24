@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum NavigationInputMode: String, CaseIterable, Identifiable {
     case dpad = "Botões"
@@ -33,6 +34,9 @@ final class RemoteViewModel: ObservableObject {
     @Published var certificateAlertHost: String?
     @Published var isLockScreenActivityActive: Bool = false
     @Published var showWidgetPreview: Bool = false
+    @Published var hardwareVolumeButtonsEnabled: Bool = (UserDefaults.standard.object(forKey: HardwareVolumeInterceptor.enabledKey) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(hardwareVolumeButtonsEnabled, forKey: HardwareVolumeInterceptor.enabledKey) }
+    }
 
     let cloud: CloudAccounts
     let liveActivity = LiveActivityManager()
@@ -470,24 +474,39 @@ final class RemoteViewModel: ObservableObject {
         Haptics.medium()
         showToast("Abrindo \(app.name)...")
         if isDemoMode { return }
-        if usesCloud {
-            launchCloudApp(id: app.id, name: app.name)
-            return
-        }
-        if let samsung = controller as? SamsungTVController {
-            samsung.launchAppById(app.id)
+        guard let tv = activeTV else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            var ok = false
+            if tv.hasLocalAddress, !self.usesCloud {
+                if tv.brand == .samsung {
+                    let o = await StreamingAppLauncher.launchSamsungLocal(ip: tv.ipAddress, token: tv.authToken, candidates: [app.id], installed: self.installedApps)
+                    ok = o.success
+                } else {
+                    let o = await StreamingAppLauncher.launchLGLocal(device: tv, service: nil, fallbackCandidates: [app.id])
+                    ok = o.success
+                }
+            }
+            if !ok, tv.cloudProvider == .smartThings, let cid = tv.cloudDeviceId, !cid.isEmpty {
+                ok = (await StreamingAppLauncher.launchSmartThings(cloudDeviceId: cid, candidates: [app.id])).success
+            }
+            self.reportLaunch(ok: ok, name: app.name, notInstalled: false)
         }
     }
 
-    private func launchCloudApp(id: String, name: String) {
-        guard activeTV?.cloudProvider == .smartThings else {
-            showToast("Esse comando precisa do Wi-Fi local")
-            return
-        }
-        routeCloud { [weak self] _, cid in
-            guard let self else { return }
-            let token = try self.smartThingsTokenOrThrow()
-            try await SmartThingsClient(token: token).send(deviceId: cid, capability: "custom.launchapp", command: "launchApp", arguments: [id])
+    private func reportLaunch(ok: Bool, name: String, notInstalled: Bool) {
+        if ok {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showToast("\(name) aberto na TV")
+        } else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            if notInstalled {
+                showToast("\(name) não está instalado nesta TV")
+            } else if activeTV != nil, !connectionState.isConnected {
+                showToast("TV desconectada. Toque em tentar de novo.")
+            } else {
+                showToast("Não consegui abrir \(name)")
+            }
         }
     }
 
@@ -519,30 +538,28 @@ final class RemoteViewModel: ObservableObject {
         controller?.sendBackspace()
     }
 
-    /// Opens a streaming service from the logo grid, preferring the ID the Samsung TV reported for its installed apps.
+    /// Opens a streaming service from the logo grid using the shared robust launch pipeline.
     func launchStreaming(_ app: StreamingApp) {
-        if let match = installedApps.first(where: { installed in
-            let n = installed.name.lowercased()
-            if app.id == "max" {
-                return n == "max" || n.hasPrefix("max ") || n.contains("hbo")
-            }
-            return app.matchKeywords.contains(where: { n.contains($0) })
-        }) {
-            launchInstalledApp(match)
+        Haptics.light()
+        if isDemoMode {
+            showToast("Abrindo \(app.name)...")
             return
         }
-        launchApp(app)
+        guard let tv = activeTV else {
+            showToast("Selecione uma TV primeiro")
+            return
+        }
+        showToast("Abrindo \(app.name)...")
+        let preferCloud = usesCloud
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome = await StreamingAppLauncher.launch(service: app, on: tv, preferCloud: preferCloud)
+            self.reportLaunch(ok: outcome.success, name: app.name, notInstalled: outcome.notInstalled)
+        }
     }
 
     func launchApp(_ app: StreamingApp) {
-        Haptics.medium()
-        showToast("Abrindo \(app.name)...")
-        if isDemoMode { return }
-        if usesCloud {
-            launchCloudApp(id: app.samsungAppId, name: app.name)
-            return
-        }
-        controller?.launchApp(app)
+        launchStreaming(app)
     }
 
     func switchInput(_ input: TVInputSource) {

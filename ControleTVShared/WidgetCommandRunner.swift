@@ -61,54 +61,33 @@ enum WidgetCommandRunner {
             return
         }
 
-        let streamingApp = StreamingApp.defaults.first(where: { $0.id == appId })
-        let installed = AppGroup.loadInstalledApps(for: device.id)
-        let resolvedSamsungId: String = {
-            if let streamingApp,
-               let match = installed.first(where: { item in
-                   let n = item.name.lowercased()
-                   if streamingApp.id == "max" {
-                       return n == "max" || n.hasPrefix("max ") || n.contains("hbo")
-                   }
-                   return streamingApp.matchKeywords.contains(where: { n.contains($0) })
-               }) {
-                return match.id
-            }
-            return streamingApp?.samsungAppId ?? appId
-        }()
-        let resolvedLGId = streamingApp?.lgAppId ?? appId
-
         var succeeded = false
-        if device.hasLocalAddress {
-            switch device.brand {
-            case .samsung:
-                succeeded = await sendSamsungLocal(device: device, payload: await MainActor.run { SamsungTVController.makeAppLaunchPayload(appId: resolvedSamsungId) })
-            case .lg:
-                succeeded = await sendLGLocalSSAP(device: device, uri: "ssap://system.launcher/launch", payload: ["id": resolvedLGId])
+        if let service = StreamingApp.defaults.first(where: { $0.id == appId }) {
+            let outcome = await StreamingAppLauncher.launch(service: service, on: device)
+            succeeded = outcome.success
+        } else {
+            // Raw TV app id (not one of the known services).
+            if device.hasLocalAddress {
+                switch device.brand {
+                case .samsung:
+                    let o = await StreamingAppLauncher.launchSamsungLocal(ip: device.ipAddress, token: device.authToken, candidates: [appId], installed: [])
+                    succeeded = o.success
+                case .lg:
+                    let o = await StreamingAppLauncher.launchLGLocal(device: device, service: nil, fallbackCandidates: [appId])
+                    succeeded = o.success
+                }
+            }
+            if !succeeded, device.cloudProvider == .smartThings, let cid = device.cloudDeviceId {
+                succeeded = (await StreamingAppLauncher.launchSmartThings(cloudDeviceId: cid, candidates: [appId])).success
             }
         }
 
-        if !succeeded, device.cloudProvider == .smartThings, let cid = device.cloudDeviceId,
-           let token = KeychainStore.read(.smartThingsPAT) {
-            do {
-                try await SmartThingsClient(token: token).send(
-                    deviceId: cid,
-                    capability: "custom.launchapp",
-                    command: "launchApp",
-                    arguments: [resolvedSamsungId]
-                )
-                succeeded = true
-            } catch {
-                succeeded = false
-            }
-        }
-
-        let status = succeeded ? appName : "Sem conexão"
+        let status = succeeded ? appName : "Não abriu"
         AppGroup.recordWidgetAction(status)
         await LiveActivityManager.updateRunningActivities(
             tvName: device.name,
             brand: device.brand,
-            transportLabel: succeeded ? (device.hasLocalAddress ? "Wi-Fi" : "Nuvem") : "Sem conexão",
+            transportLabel: device.hasLocalAddress ? "Wi-Fi" : "Nuvem",
             lastAction: status
         )
         #if canImport(WidgetKit)

@@ -440,4 +440,63 @@ extension ControleTVTests {
         AppGroup.recordWidgetAction("Vol +", defaults: d)
         XCTAssertEqual(AppGroup.recentWidgetAction(maxAge: 10, defaults: d), "Vol +")
     }
+
+    // MARK: - v1.6 streaming resolution & hardware volume
+
+    func testStreamingCandidateIDs() {
+        let defaults = StreamingApp.defaults
+        let netflix = defaults.first { $0.id == "netflix" }!
+        let max = defaults.first { $0.id == "max" }!
+        let prime = defaults.first { $0.id == "prime" }!
+
+        let samsungNetflix = StreamingAppResolver.candidates(for: netflix, brand: .samsung, installed: [], cachedID: nil)
+        XCTAssertEqual(samsungNetflix.first, "3201907018807")
+        XCTAssertTrue(samsungNetflix.contains("11101200001"))
+
+        let samsungPrime = StreamingAppResolver.candidates(for: prime, brand: .samsung, installed: [], cachedID: nil)
+        XCTAssertTrue(samsungPrime.contains("3201512006785"))
+
+        let lgMax = StreamingAppResolver.candidates(for: max, brand: .lg, installed: [], cachedID: nil)
+        XCTAssertEqual(lgMax.first, "com.wbd.stream")
+        XCTAssertTrue(lgMax.contains("com.hbo.hbomax"))
+
+        // Installed app reported by the TV comes before known IDs; cached working ID comes first.
+        let installed = [TVInstalledApp(id: "tv-netflix-id", name: "Netflix", appType: 2)]
+        let withInstalled = StreamingAppResolver.candidates(for: netflix, brand: .samsung, installed: installed, cachedID: nil)
+        XCTAssertEqual(withInstalled.first, "tv-netflix-id")
+        let withCache = StreamingAppResolver.candidates(for: netflix, brand: .samsung, installed: installed, cachedID: "cached-id")
+        XCTAssertEqual(withCache.first, "cached-id")
+        XCTAssertEqual(Set(withCache).count, withCache.count)
+    }
+
+    func testStreamingFuzzyMatching() {
+        let defaults = StreamingApp.defaults
+        func svc(_ id: String) -> StreamingApp { defaults.first { $0.id == id }! }
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("max"), name: "HBO Max"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("max"), name: "Max"))
+        XCTAssertFalse(StreamingAppResolver.matches(service: svc("max"), name: "Max Music"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("prime"), name: "Amazon Prime Video"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("disney"), name: "Disney+"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("appletv"), name: "Apple TV"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("youtube"), name: "YouTube"))
+        XCTAssertFalse(StreamingAppResolver.matches(service: svc("youtube"), name: "YouTube Kids"))
+        XCTAssertFalse(StreamingAppResolver.matches(service: svc("netflix"), name: "YouTube"))
+
+        let apps = [
+            TVInstalledApp(id: "a", name: "YouTube Kids", appType: 2),
+            TVInstalledApp(id: "b", name: "YouTube", appType: 2),
+            TVInstalledApp(id: "c", name: "HBO Max", appType: 2)
+        ]
+        XCTAssertEqual(StreamingAppResolver.matchInstalled(service: svc("youtube"), in: apps)?.id, "b")
+        XCTAssertEqual(StreamingAppResolver.matchInstalled(service: svc("max"), in: apps)?.id, "c")
+        XCTAssertEqual(StreamingAppResolver.normalize("  Disney + "), "disney")
+    }
+
+    func testHardwareVolumeDirection() {
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.5625, neutral: 0.5), .up)
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.4375, neutral: 0.5), .down)
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.5, neutral: 0.5), HardwareVolumeLogic.Direction.none)
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.502, neutral: 0.5), HardwareVolumeLogic.Direction.none)
+        XCTAssertEqual(HardwareVolumeLogic.neutral, 0.5)
+    }
 }

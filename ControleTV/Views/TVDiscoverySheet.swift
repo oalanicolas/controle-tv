@@ -28,6 +28,8 @@ struct TVDiscoverySheet: View {
 
                     lockScreenCard
 
+                    hardwareVolumeCard
+
                     // Saved TVs
                     if !store.savedTVs.isEmpty {
                         sectionHeader(title: "Minhas TVs")
@@ -167,6 +169,37 @@ struct TVDiscoverySheet: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .stroke(RemoteTheme.subtleRim, lineWidth: 1)
                 )
+        )
+    }
+
+    private var hardwareVolumeCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(RemoteTheme.inkPrimary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Volume pelos botões laterais")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(RemoteTheme.inkPrimary)
+                Text("Com o controle aberto, os botões do iPhone mudam o volume da TV")
+                    .font(.system(size: 12))
+                    .foregroundStyle(RemoteTheme.inkSecondary)
+            }
+            Spacer()
+            Toggle("", isOn: $viewModel.hardwareVolumeButtonsEnabled)
+                .labelsHidden()
+                .tint(Color(red: 0.22, green: 0.84, blue: 0.48))
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(RemoteTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
         )
     }
 
