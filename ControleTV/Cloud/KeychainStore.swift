@@ -5,6 +5,7 @@ import Security
 enum KeychainStore {
     enum Account: String {
         case smartThingsPAT = "smartthings.pat"
+        case smartThingsOAuth = "smartthings.oauth"
         case lgThinQPAT = "lgthinq.pat"
     }
 

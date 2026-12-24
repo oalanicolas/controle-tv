@@ -25,14 +25,11 @@ final class TVStore: ObservableObject {
     }
 
     func upsert(_ device: TVDevice, select: Bool = false) {
-        if let idx = savedTVs.firstIndex(where: { existing in
-            if existing.id == device.id { return true }
-            if device.hasLocalAddress && existing.ipAddress == device.ipAddress { return true }
-            if let cid = device.cloudDeviceId, !cid.isEmpty, existing.cloudDeviceId == cid { return true }
-            return false
-        }) {
+        if let idx = savedIndex(matching: device) {
             var existing = savedTVs[idx]
-            existing.name = device.name
+            // Keep the name the user gave when the same TV shows up again in a scan.
+            if existing.id == device.id { existing.name = device.name }
+            if let networkId = device.networkId { existing.networkId = networkId }
             existing.brand = device.brand
             if device.hasLocalAddress {
                 existing.ipAddress = device.ipAddress
@@ -67,6 +64,32 @@ final class TVStore: ObservableObject {
                 selectedTVId = device.id
             }
         }
+        persist()
+    }
+
+    /// Finds the saved entry for a TV, preferring its identity over the IP address, which can be reassigned.
+    private func savedIndex(matching device: TVDevice) -> Int? {
+        if let idx = savedTVs.firstIndex(where: { $0.id == device.id }) { return idx }
+        if let cid = device.cloudDeviceId, !cid.isEmpty,
+           let idx = savedTVs.firstIndex(where: { $0.cloudDeviceId == cid }) { return idx }
+        if let idx = savedTVs.firstIndex(where: { $0.isSameTV(as: device) == true }) { return idx }
+        guard device.hasLocalAddress else { return nil }
+        return savedTVs.firstIndex { $0.ipAddress == device.ipAddress && $0.isSameTV(as: device) == nil }
+    }
+
+    func savedTV(matching device: TVDevice) -> TVDevice? {
+        savedIndex(matching: device).map { savedTVs[$0] }
+    }
+
+    func updateAddress(for deviceId: UUID, ip: String) {
+        guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }) else { return }
+        savedTVs[idx].ipAddress = ip
+        persist()
+    }
+
+    func fillNetworkId(for deviceId: UUID, networkId: String) {
+        guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }), savedTVs[idx].networkId == nil else { return }
+        savedTVs[idx].networkId = networkId
         persist()
     }
 
@@ -123,6 +146,13 @@ final class TVStore: ObservableObject {
         if !trimmedIP.isEmpty {
             savedTVs[idx].ipAddress = trimmedIP
         }
+        if savedTVs[idx].brand != brand {
+            // A different brand is a different TV: its key, certificate and identity do not apply.
+            savedTVs[idx].authToken = nil
+            savedTVs[idx].networkId = nil
+            removeToken(for: id)
+            LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: defaults)
+        }
         savedTVs[idx].brand = brand
         savedTVs[idx].macAddress = (trimmedMAC?.isEmpty ?? true) ? nil : trimmedMAC
         persist()
@@ -131,6 +161,7 @@ final class TVStore: ObservableObject {
     func delete(id: UUID) {
         savedTVs.removeAll(where: { $0.id == id })
         removeToken(for: id)
+        LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: defaults)
         if selectedTVId == id {
             selectedTVId = savedTVs.first?.id
         }
@@ -176,6 +207,9 @@ final class TVStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
             savedTVs = decoded
             restoreTokens()
+            LocalNetworkTLSDelegate.migrateHostPins(
+                to: decoded.map { ($0.id.uuidString, $0.ipAddress) }, defaults: defaults
+            )
         }
         if let idStr = defaults.string(forKey: selectedTVKey),
            let uuid = UUID(uuidString: idStr) {

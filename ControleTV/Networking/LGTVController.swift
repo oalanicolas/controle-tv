@@ -8,6 +8,7 @@ final class LGTVController: TVController {
     var onInputsUpdate: (([TVInputSource]) -> Void)?
 
     var onMACReceived: ((String) -> Void)?
+    var onNetworkIdReceived: ((String) -> Void)?
 
     private let device: TVDevice
     private let ports: TVPorts
@@ -15,7 +16,7 @@ final class LGTVController: TVController {
     private let sendWakePacket: (String, String) -> Void
     private var clientKey: String?
     private var macAddress: String?
-    private let tlsDelegate = LocalNetworkTLSDelegate()
+    private let tlsDelegate: LocalNetworkTLSDelegate
     private var session: URLSession?
     private var mainSocket: URLSessionWebSocketTask?
     private var pointerSocket: URLSessionWebSocketTask?
@@ -38,6 +39,9 @@ final class LGTVController: TVController {
     /// Button frames waiting for the pointer socket the TV opens after registration.
     private var pendingPointerFrames: [String] = []
     private var pointerRequestId: String?
+    private var playbackRequestId: String?
+    /// Last known playback. Starts as playing, since pausing is what people usually reach for first.
+    private var isPlaying = true
     private var wiredIsConnected = false
     private var wakeTask: Task<Void, Never>?
 
@@ -48,6 +52,7 @@ final class LGTVController: TVController {
         sendWakePacket: @escaping (String, String) -> Void = { mac, ip in _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: ip) }
     ) {
         self.device = device
+        self.tlsDelegate = LocalNetworkTLSDelegate(pinKey: device.id.uuidString)
         self.ports = ports
         self.timing = timing
         self.sendWakePacket = sendWakePacket
@@ -161,6 +166,19 @@ final class LGTVController: TVController {
         sendJSON(reg)
     }
 
+    static func extractNetworkId(from hello: [String: Any]) -> String? {
+        guard let uuid = (hello["payload"] as? [String: Any])?["deviceUUID"] as? String, !uuid.isEmpty else { return nil }
+        return uuid.lowercased()
+    }
+
+    /// What to do on Play/Pause, given the players reported by `getForegroundAppInfo`. Nil when unknown.
+    static func shouldPause(players: [[String: Any]]) -> Bool? {
+        let states = players.compactMap { ($0["playState"] as? String)?.lowercased() }
+        if states.contains("playing") { return true }
+        if states.contains("paused") || states.contains("stopped") { return false }
+        return nil
+    }
+
     static func extractClientKey(from message: [String: Any]) -> String? {
         guard (message["type"] as? String) == "registered",
               let payload = message["payload"] as? [String: Any],
@@ -224,7 +242,7 @@ final class LGTVController: TVController {
         wakeTask?.cancel()
         wakeTask = nil
         pending.removeAll()
-        tlsDelegate.discardPendingPins()
+        tlsDelegate.discardPendingPin()
         teardownSocket()
         state = .disconnected
     }
@@ -243,6 +261,7 @@ final class LGTVController: TVController {
         pendingRequests.removeAll()
         pendingPointerFrames.removeAll()
         pointerRequestId = nil
+        playbackRequestId = nil
     }
 
     private func openMainSocket(secure: Bool) {
@@ -303,12 +322,12 @@ final class LGTVController: TVController {
                     }
                 } catch {
                     guard let self, !Task.isCancelled, self.mainSocket === task else { return }
-                    if LocalNetworkTLSDelegate.consumeRejection(for: self.device.ipAddress) {
+                    if LocalNetworkTLSDelegate.consumeRejection(for: self.device.id.uuidString) {
                         self.connectionLost("O certificado desta TV mudou. Por segurança a conexão foi bloqueada.")
                     } else if case .pairing = self.state {
                         self.connectionLost("A TV LG não autorizou a conexão. Tente novamente.")
                     } else if secure, !self.didFallbackToInsecure, LocalNetworkTLSDelegate.allowsInsecureFallback(
-                        storedPin: LocalNetworkTLSDelegate.storedPin(for: self.device.ipAddress),
+                        storedPin: LocalNetworkTLSDelegate.storedPin(for: self.device.id.uuidString),
                         receivedMessage: self.receivedMessage
                     ) {
                         self.didFallbackToInsecure = true
@@ -353,6 +372,13 @@ final class LGTVController: TVController {
 
         switch type {
         case "hello":
+            if let uuid = Self.extractNetworkId(from: json) {
+                if let expected = device.networkId, expected != uuid {
+                    connectionLost("Outra TV está usando o endereço \(device.ipAddress).")
+                    return
+                }
+                onNetworkIdReceived?(uuid)
+            }
             sendRegisterIfNeeded()
 
         case "registered":
@@ -360,7 +386,7 @@ final class LGTVController: TVController {
                 self.clientKey = key
                 onTokenReceived?(key)
             }
-            tlsDelegate.commitPin(for: device.ipAddress)
+            tlsDelegate.commitPin()
             state = .connected
             bootstrapConnectedState()
             pending.drain().forEach { $0() }
@@ -372,6 +398,11 @@ final class LGTVController: TVController {
             }
             if id == pointerRequestId { pointerRequestId = nil }
             guard let id, let uri = pendingRequests.removeValue(forKey: id) else { return }
+            if uri == "ssap://com.webos.media/getForegroundAppInfo" {
+                let players = payload?["foregroundAppInfo"] as? [[String: Any]] ?? []
+                finishToggle(requestId: id, pause: Self.shouldPause(players: players))
+                return
+            }
             handleResponse(uri: uri, payload: payload)
 
         case "error":
@@ -385,6 +416,7 @@ final class LGTVController: TVController {
             }
             if let id {
                 pendingRequests.removeValue(forKey: id)
+                finishToggle(requestId: id, pause: nil)
                 if id == pointerRequestId {
                     pointerRequestId = nil
                     pendingPointerFrames.removeAll()
@@ -491,6 +523,29 @@ final class LGTVController: TVController {
         whenConnected { [weak self] in self?.sendConnectedKey(key) }
     }
 
+    /// webOS has no toggle command: ask what is playing, then send play or pause.
+    private func togglePlayback() {
+        guard playbackRequestId == nil else { return }
+        let id = sendSSAP(uri: "ssap://com.webos.media/getForegroundAppInfo")
+        playbackRequestId = id
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            self?.finishToggle(requestId: id, pause: nil)
+        }
+    }
+
+    /// Older firmware does not report playback; alternate from the last command sent instead.
+    private func finishToggle(requestId: String?, pause: Bool?) {
+        guard let requestId, requestId == playbackRequestId else { return }
+        playbackRequestId = nil
+        setPlaying(!(pause ?? isPlaying))
+    }
+
+    private func setPlaying(_ playing: Bool) {
+        isPlaying = playing
+        sendSSAP(uri: playing ? "ssap://media.controls/play" : "ssap://media.controls/pause")
+    }
+
     private func pressPower() {
         if state.isConnected {
             sendSSAP(uri: "ssap://system/turnOff")
@@ -517,10 +572,12 @@ final class LGTVController: TVController {
             sendSSAP(uri: "ssap://tv/channelUp")
         case .channelDown:
             sendSSAP(uri: "ssap://tv/channelDown")
-        case .play, .playPause:
-            sendSSAP(uri: "ssap://media.controls/play")
+        case .playPause:
+            togglePlayback()
+        case .play:
+            setPlaying(true)
         case .pause:
-            sendSSAP(uri: "ssap://media.controls/pause")
+            setPlaying(false)
         case .stop:
             sendSSAP(uri: "ssap://media.controls/stop")
         case .rewind:

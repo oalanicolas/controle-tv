@@ -91,13 +91,13 @@ private final class MockTV {
 
     // MARK: Behaviors
 
-    func behaveAsLG(pairingDelay: TimeInterval = 0) {
+    func behaveAsLG(pairingDelay: TimeInterval = 0, uuid: String? = nil, playState: String? = nil) {
         onMessage = { [weak self] msg, send in
             let id = msg["id"] as? String ?? ""
             let payload = msg["payload"] as? [String: Any]
             switch (msg["type"] as? String, msg["uri"] as? String) {
             case ("hello", _):
-                send(["type": "hello", "id": id, "payload": [String: Any]()])
+                send(["type": "hello", "id": id, "payload": uuid.map { ["deviceUUID": $0] } ?? [:]])
             case ("register", _):
                 if payload?["client-key"] != nil {
                     send(["type": "registered", "id": id, "payload": ["client-key": "saved"]])
@@ -111,6 +111,12 @@ private final class MockTV {
                 let port = self?.port ?? 0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     send(["type": "response", "id": id, "payload": ["socketPath": "ws://127.0.0.1:\(port)/pointer"]])
+                }
+            case (_, "ssap://com.webos.media/getForegroundAppInfo"):
+                if let playState {
+                    send(["type": "response", "id": id, "payload": ["foregroundAppInfo": [["appId": "netflix", "playState": playState]]]])
+                } else {
+                    send(["type": "error", "id": id, "error": "404 no such service"])
                 }
             case (_, "ssap://com.webos.service.connectionmanager/getStatus"):
                 send(["type": "response", "id": id, "payload": ["wired": ["state": "disconnected"]]])
@@ -146,13 +152,11 @@ final class ConnectionTests: XCTestCase {
     private var tv: MockTV!
 
     override func setUp() async throws {
-        LocalNetworkTLSDelegate.resetPin(for: host)
         tv = MockTV()
     }
 
     override func tearDown() async throws {
         tv.stop()
-        LocalNetworkTLSDelegate.resetPin(for: host)
     }
 
     private func device(_ brand: TVBrand, token: String?, mac: String? = "AA:BB:CC:11:22:33") -> TVDevice {
@@ -238,6 +242,46 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(back)
         await pause(0.3)
         XCTAssertEqual(tv.requests("ssap://system/turnOff"), 0)
+        controller.disconnect()
+    }
+
+    func testLGPlayPauseFollowsWhatTheTVIsDoing() async throws {
+        // (reported state, presses, expected play, expected pause)
+        let cases: [(String?, Int, Int, Int)] = [("playing", 1, 0, 1), ("paused", 1, 1, 0), (nil, 2, 1, 1)]
+        for (playState, presses, play, pause) in cases {
+            let tv = MockTV()
+            tv.behaveAsLG(playState: playState)
+            try await tv.start()
+            let controller = LGTVController(device: device(.lg, token: "saved"), ports: ports(tv.port))
+            for press in 1...presses {
+                controller.sendKey(.playPause)
+                let sent = await wait {
+                    tv.requests("ssap://media.controls/play") + tv.requests("ssap://media.controls/pause") == press
+                }
+                XCTAssertTrue(sent)
+            }
+            XCTAssertEqual(tv.requests("ssap://media.controls/play"), play, playState ?? "sem estado")
+            XCTAssertEqual(tv.requests("ssap://media.controls/pause"), pause, playState ?? "sem estado")
+            controller.disconnect()
+            tv.stop()
+        }
+    }
+
+    func testLGKeyIsNotSentToAnotherTVAtTheSameAddress() async throws {
+        tv.behaveAsLG(uuid: "OUTRA")
+        try await tv.start()
+        let probed = await TVDiscoveryService.lgNetworkId(ip: host, secure: false, port: tv.port)
+        XCTAssertEqual(probed, "outra")
+        var saved = device(.lg, token: "segredo")
+        saved.networkId = "minha"
+        let controller = LGTVController(device: saved, ports: ports(tv.port))
+        var failed = false
+        controller.onStateChange = { if case .failed = $0 { failed = true } }
+        controller.connect()
+        let blocked = await wait { failed }
+        XCTAssertTrue(blocked)
+        await pause(0.2)
+        XCTAssertEqual(tv.count(type: "register"), 0)
         controller.disconnect()
     }
 
@@ -327,9 +371,10 @@ final class ConnectionTests: XCTestCase {
     func testPinnedTVNeverFallsBackToPlainWebSocket() async throws {
         tv.behaveAsSamsung()
         try await tv.start()
-        LocalNetworkTLSDelegate.storePin("aa", for: host)
         for brand in TVBrand.allCases {
             let target = device(brand, token: "segredo")
+            LocalNetworkTLSDelegate.storePin("aa", for: target.id.uuidString)
+            defer { LocalNetworkTLSDelegate.resetPin(for: target.id.uuidString) }
             let controller: TVController = brand == .lg
                 ? LGTVController(device: target, ports: ports(tv.port))
                 : SamsungTVController(device: target, ports: ports(tv.port))

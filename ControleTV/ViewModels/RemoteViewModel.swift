@@ -37,6 +37,11 @@ final class RemoteViewModel: ObservableObject {
     private var localState: TVConnectionState = .disconnected
     private var localConnectStartedAt: Date?
     private var cloudMuted = false
+    /// SmartThings has no toggle command, so alternate from the last one sent.
+    private var cloudPlaying = true
+    private var certificateAlertTV: UUID?
+    private var locateTask: Task<Void, Never>?
+    private var lastLocate: (tv: UUID, date: Date)?
     private var cloudStatusTask: Task<Void, Never>?
     private var certObserver: NSObjectProtocol?
 
@@ -107,20 +112,77 @@ final class RemoteViewModel: ObservableObject {
             forName: .tvCertificateChanged, object: nil, queue: .main
         ) { [weak self] note in
             let host = note.userInfo?["host"] as? String
+            let tvID = (note.userInfo?["tv"] as? String).flatMap(UUID.init(uuidString:))
             Task { @MainActor [weak self] in
-                self?.certificateAlertHost = host
+                self?.certificateChanged(host: host, tvID: tvID)
             }
         }
     }
 
     func retrustCertificate() {
-        if let host = certificateAlertHost {
-            LocalNetworkTLSDelegate.resetPin(for: host)
+        if let id = certificateAlertTV {
+            LocalNetworkTLSDelegate.resetPin(for: id.uuidString)
             // A different certificate may be a different device: pair again instead of handing it the old key.
-            for tv in store.savedTVs where tv.ipAddress == host { store.clearToken(for: tv.id) }
+            store.clearToken(for: id)
         }
         certificateAlertHost = nil
         reconnect()
+    }
+
+    /// Another certificate at this address usually means the router gave it to another device,
+    /// so look for the TV elsewhere before alarming the user.
+    private func certificateChanged(host: String?, tvID: UUID?) {
+        guard let tv = store.savedTVs.first(where: { $0.id == tvID }) else { return }
+        findMovedTV(tv) { [weak self] in
+            self?.certificateAlertTV = tv.id
+            self?.certificateAlertHost = host
+        }
+    }
+
+    /// Looks for a TV whose address may have changed and reconnects if it is found somewhere else.
+    private func findMovedTV(_ tv: TVDevice, otherwise: (() -> Void)? = nil) {
+        guard !isDemoMode, tv.networkId != nil || tv.macAddress != nil else {
+            otherwise?()
+            return
+        }
+        lastLocate = (tv.id, Date())
+        locateTask?.cancel()
+        locateTask = Task { [weak self] in
+            let result = await TVDiscoveryService.locate(tv)
+            guard let self, !Task.isCancelled, self.activeTV?.id == tv.id else { return }
+            if case .moved(let ip) = result, !self.localState.isConnected {
+                self.store.updateAddress(for: tv.id, ip: ip)
+                self.reconnect()
+            } else if !self.localState.isConnected {
+                otherwise?()
+            }
+        }
+    }
+
+    private func findAfterFailure(_ tv: TVDevice) {
+        if let last = lastLocate, last.tv == tv.id, Date().timeIntervalSince(last.date) < 60 { return }
+        findMovedTV(tv)
+    }
+
+    /// Applies the addresses seen in a scan to TVs already saved.
+    func updateSavedAddresses(from found: [TVDevice]) {
+        guard !isDemoMode else { return }
+        for device in found {
+            guard let saved = store.savedTVs.first(where: { $0.isSameTV(as: device) == true }),
+                  saved.ipAddress != device.ipAddress else { continue }
+            store.updateAddress(for: saved.id, ip: device.ipAddress)
+            if activeTV?.id == saved.id, !localState.isConnected { reconnect() }
+        }
+    }
+
+    /// Samsung TVs tell their identity over REST instead of the control channel.
+    private func learnSamsungIdentity(_ device: TVDevice) {
+        guard device.brand == .samsung, device.networkId == nil || device.macAddress == nil else { return }
+        Task { [weak self] in
+            guard let info = await SamsungTVController.fetchDeviceInfo(ip: device.ipAddress) else { return }
+            if let id = info.networkId { self?.store.fillNetworkId(for: device.id, networkId: id) }
+            if let mac = info.wifiMac { self?.store.fillMACAddress(for: device.id, mac: mac) }
+        }
     }
 
     func selectAndConnect(_ device: TVDevice) {
@@ -132,6 +194,7 @@ final class RemoteViewModel: ObservableObject {
     }
 
     func connect(to device: TVDevice) {
+        locateTask?.cancel()
         controller?.disconnect()
         controller = nil
         volumeLevel = nil
@@ -173,6 +236,10 @@ final class RemoteViewModel: ObservableObject {
             self.localState = newState
             if case .connected = newState {
                 self.store.markConnected(for: device.id)
+                self.learnSamsungIdentity(device)
+            }
+            if case .failed = newState, let current = self.activeTV, current.id == device.id {
+                self.findAfterFailure(current)
             }
             self.refreshTransport()
         }
@@ -184,6 +251,9 @@ final class RemoteViewModel: ObservableObject {
         }
         newController.onTokenReceived = { [weak self] token in
             self?.store.updateToken(for: device.id, token: token)
+        }
+        newController.onNetworkIdReceived = { [weak self] id in
+            self?.store.fillNetworkId(for: device.id, networkId: id)
         }
         newController.onMACReceived = { [weak self] mac in
             self?.store.fillMACAddress(for: device.id, mac: mac)
@@ -207,6 +277,7 @@ final class RemoteViewModel: ObservableObject {
     func appDidEnterBackground() {
         guard !isDemoMode, !isInBackground else { return }
         isInBackground = true
+        locateTask?.cancel()
         controller?.disconnect()
     }
 
@@ -287,10 +358,11 @@ final class RemoteViewModel: ObservableObject {
 
     private func refreshCloudStatus() {
         guard let tv = activeTV, let cid = tv.cloudDeviceId, tv.cloudProvider == .smartThings,
-              let token = cloud.smartThingsToken else { return }
+              cloud.hasToken(for: .smartThings) else { return }
         cloudStatusTask?.cancel()
         cloudStatusTask = Task { @MainActor [weak self] in
-            guard let status = try? await SmartThingsClient(token: token).status(deviceId: cid) else { return }
+            guard let cloud = self?.cloud,
+                  let status = try? await cloud.withSmartThings({ try await $0.status(deviceId: cid) }) else { return }
             guard let self, self.activeTV?.cloudDeviceId == cid else { return }
             if let v = status.volume { self.volumeLevel = v }
             if let m = status.muted { self.isMuted = m; self.cloudMuted = m }
@@ -304,6 +376,7 @@ final class RemoteViewModel: ObservableObject {
     }
 
     /// Returns true if the command was routed (locally or to the cloud task).
+    @discardableResult
     private func routeCloud(_ work: @escaping (TVDevice, String) async throws -> Void, failureHint: String? = nil) -> Bool {
         guard let tv = activeTV, let cid = tv.cloudDeviceId else { return false }
         Task { @MainActor [weak self] in
@@ -322,11 +395,6 @@ final class RemoteViewModel: ObservableObject {
         return true
     }
 
-    private func smartThingsTokenOrThrow() throws -> String {
-        guard let t = cloud.smartThingsToken else { throw CloudError.unauthorized }
-        return t
-    }
-
     private func sendCloudKey(_ key: RemoteKey) {
         guard let tv = activeTV, let provider = tv.cloudProvider else { return }
         switch provider {
@@ -339,8 +407,7 @@ final class RemoteViewModel: ObservableObject {
                 cloudPowerOn = turningOn
                 routeCloud { [weak self] _, cid in
                     guard let self else { return }
-                    let token = try self.smartThingsTokenOrThrow()
-                    try await SmartThingsClient(token: token).send(deviceId: cid, capability: "switch", command: turningOn ? "on" : "off")
+                    try await self.cloud.withSmartThings { try await $0.send(deviceId: cid, capability: "switch", command: turningOn ? "on" : "off") }
                 }
                 return
             }
@@ -350,10 +417,14 @@ final class RemoteViewModel: ObservableObject {
                 isMuted = newMuted
                 routeCloud { [weak self] _, cid in
                     guard let self else { return }
-                    let token = try self.smartThingsTokenOrThrow()
-                    try await SmartThingsClient(token: token).send(deviceId: cid, capability: "audioMute", command: newMuted ? "mute" : "unmute")
+                    try await self.cloud.withSmartThings { try await $0.send(deviceId: cid, capability: "audioMute", command: newMuted ? "mute" : "unmute") }
                 }
                 return
+            }
+            var key = key
+            if key == .playPause {
+                cloudPlaying.toggle()
+                key = cloudPlaying ? .play : .pause
             }
             if key == .source, !externalInputs.isEmpty {
                 showInputPickerSheet = true
@@ -367,8 +438,7 @@ final class RemoteViewModel: ObservableObject {
             if key == .volumeDown { volumeLevel = max(0, (volumeLevel ?? 0) - 1) }
             routeCloud { [weak self] _, cid in
                 guard let self else { return }
-                let token = try self.smartThingsTokenOrThrow()
-                try await SmartThingsClient(token: token).send(deviceId: cid, capability: cmd.capability, command: cmd.command, arguments: cmd.arguments)
+                try await self.cloud.withSmartThings { try await $0.send(deviceId: cid, capability: cmd.capability, command: cmd.command, arguments: cmd.arguments) }
             }
         case .lgThinQ:
             guard let payload = LGThinQAPI.controlPayload(for: key, currentPower: cloudPowerOn == false ? "POWER_OFF" : "POWER_ON") else {
@@ -423,7 +493,6 @@ final class RemoteViewModel: ObservableObject {
     func deleteTV(_ device: TVDevice) {
         let wasActive = activeTV?.id == device.id
         store.delete(id: device.id)
-        if device.hasLocalAddress { LocalNetworkTLSDelegate.resetPin(for: device.ipAddress) }
         if wasActive {
             controller?.disconnect()
             controller = nil
@@ -504,8 +573,7 @@ final class RemoteViewModel: ObservableObject {
         }
         routeCloud { [weak self] _, cid in
             guard let self else { return }
-            let token = try self.smartThingsTokenOrThrow()
-            try await SmartThingsClient(token: token).send(deviceId: cid, capability: "custom.launchapp", command: "launchApp", arguments: [id])
+            try await self.cloud.withSmartThings { try await $0.send(deviceId: cid, capability: "custom.launchapp", command: "launchApp", arguments: [id]) }
         }
     }
 
@@ -562,8 +630,7 @@ final class RemoteViewModel: ObservableObject {
             }
             routeCloud { [weak self] _, cid in
                 guard let self else { return }
-                let token = try self.smartThingsTokenOrThrow()
-                try await SmartThingsClient(token: token).send(deviceId: cid, capability: "mediaInputSource", command: "setInputSource", arguments: [input.id])
+                try await self.cloud.withSmartThings { try await $0.send(deviceId: cid, capability: "mediaInputSource", command: "setInputSource", arguments: [input.id]) }
             }
             return
         }

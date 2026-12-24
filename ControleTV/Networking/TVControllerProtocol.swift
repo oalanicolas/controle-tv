@@ -9,6 +9,7 @@ protocol TVController: AnyObject {
     var onAppsUpdate: (([TVInstalledApp]) -> Void)? { get set }
     var onTokenInvalidated: (() -> Void)? { get set }
     var onMACReceived: ((String) -> Void)? { get set }
+    var onNetworkIdReceived: ((String) -> Void)? { get set }
 
     func connect()
     func disconnect()
@@ -25,6 +26,10 @@ protocol TVController: AnyObject {
 }
 
 extension TVController {
+    var onNetworkIdReceived: ((String) -> Void)? {
+        get { nil }
+        set { }
+    }
     var onMACReceived: ((String) -> Void)? {
         get { nil }
         set { }

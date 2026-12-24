@@ -5,6 +5,7 @@ struct SamsungDeviceInfo: Equatable, Sendable {
     let modelName: String?
     let wifiMac: String?
     let tokenAuthSupport: Bool
+    var networkId: String?
 }
 
 enum SamsungPowerProbe: Equatable, Sendable {
@@ -30,7 +31,7 @@ final class SamsungTVController: TVController {
     private let sendWakePacket: (String, String) -> Void
     private let probePower: (String) async -> SamsungPowerProbe
     private var token: String?
-    private let tlsDelegate = LocalNetworkTLSDelegate()
+    private let tlsDelegate: LocalNetworkTLSDelegate
     private var session: URLSession?
     private var webSocketTask: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
@@ -56,6 +57,7 @@ final class SamsungTVController: TVController {
         probePower: @escaping (String) async -> SamsungPowerProbe = SamsungTVController.fetchPower
     ) {
         self.device = device
+        self.tlsDelegate = LocalNetworkTLSDelegate(pinKey: device.id.uuidString)
         self.ports = ports
         self.timing = timing
         self.sendWakePacket = sendWakePacket
@@ -181,7 +183,9 @@ final class SamsungTVController: TVController {
             name: validName,
             modelName: modelName,
             wifiMac: wifiMac,
-            tokenAuthSupport: tokenAuth
+            tokenAuthSupport: tokenAuth,
+            networkId: [dev?["duid"], dev?["id"], root["id"]]
+                .compactMap { $0 as? String }.first { !$0.isEmpty }?.lowercased()
         )
     }
 
@@ -193,14 +197,22 @@ final class SamsungTVController: TVController {
     }
 
     static func fetchPower(ip: String) async -> SamsungPowerProbe {
-        guard let url = URL(string: "http://\(ip):8001/api/v2/") else { return .unreachable }
+        guard let data = await fetchInfo(ip: ip) else { return .unreachable }
+        return parsePower(data: data)
+    }
+
+    static func fetchDeviceInfo(ip: String) async -> SamsungDeviceInfo? {
+        await fetchInfo(ip: ip).flatMap(parseDeviceInfo)
+    }
+
+    private static func fetchInfo(ip: String) async -> Data? {
+        guard let url = URL(string: "http://\(ip):8001/api/v2/") else { return nil }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 1.5
         config.timeoutIntervalForResource = 2
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
-        guard let (data, _) = try? await session.data(from: url) else { return .unreachable }
-        return parsePower(data: data)
+        return try? await session.data(from: url).0
     }
 
     static func makeInstalledAppsRequest() -> [String: Any] {
@@ -259,7 +271,7 @@ final class SamsungTVController: TVController {
         wokeByUser = false
         pending.removeAll()
         fieldText = ""
-        tlsDelegate.discardPendingPins()
+        tlsDelegate.discardPendingPin()
         teardownSocket()
         state = .disconnected
     }
@@ -323,10 +335,10 @@ final class SamsungTVController: TVController {
                     }
                 } catch {
                     guard let self, !Task.isCancelled, self.webSocketTask === task else { return }
-                    if LocalNetworkTLSDelegate.consumeRejection(for: self.device.ipAddress) {
+                    if LocalNetworkTLSDelegate.consumeRejection(for: self.device.id.uuidString) {
                         self.connectionLost("O certificado desta TV mudou. Por segurança a conexão foi bloqueada.")
                     } else if secure, !self.didFallbackToInsecure, LocalNetworkTLSDelegate.allowsInsecureFallback(
-                        storedPin: LocalNetworkTLSDelegate.storedPin(for: self.device.ipAddress),
+                        storedPin: LocalNetworkTLSDelegate.storedPin(for: self.device.id.uuidString),
                         receivedMessage: self.receivedMessage
                     ) {
                         self.didFallbackToInsecure = true
@@ -375,7 +387,7 @@ final class SamsungTVController: TVController {
                 self.token = newToken
                 onTokenReceived?(newToken)
             }
-            tlsDelegate.commitPin(for: device.ipAddress)
+            tlsDelegate.commitPin()
             state = .connected
             didRepairAfterUnauthorized = false
             pending.drain().forEach { $0() }

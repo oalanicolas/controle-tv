@@ -9,6 +9,10 @@ struct CloudAccountsSheet: View {
 
     @State private var smartThingsPAT = ""
     @State private var lgPAT = ""
+    @State private var clientID = ""
+    @State private var clientSecret = ""
+    @State private var redirectURI = ""
+    @State private var showLogin = false
 
     var body: some View {
         NavigationStack {
@@ -40,6 +44,8 @@ struct CloudAccountsSheet: View {
                             viewModel.refreshTransport()
                         }
                     )
+
+                    if !cloud.smartThingsConnected { lastingLoginCard }
 
                     providerCard(
                         title: "LG ThinQ",
@@ -86,6 +92,86 @@ struct CloudAccountsSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showLogin) {
+            SmartThingsLoginSheet(app: oauthApp) { result in
+                let app = oauthApp
+                Task {
+                    await cloud.signInSmartThings(app: app, result: result, store: store)
+                    if cloud.smartThingsConnected { clientSecret = "" }
+                    viewModel.refreshTransport()
+                }
+            }
+        }
+    }
+
+    private var oauthApp: SmartThingsOAuthApp {
+        func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return SmartThingsOAuthApp(clientID: clean(clientID), clientSecret: clean(clientSecret), redirectURI: clean(redirectURI))
+    }
+
+    /// Samsung only gives lasting access to an app registered by the user in its developer console.
+    private var lastingLoginCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("SmartThings · login permanente")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(RemoteTheme.inkPrimary)
+            Text("Registre um API Access App no console da Samsung com as permissões r:devices:* e x:devices:* e um endereço de retorno https de um domínio seu. O app renova o acesso sozinho.")
+                .font(.system(size: 12))
+                .foregroundStyle(RemoteTheme.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            oauthField { TextField("Client ID", text: $clientID) }
+            oauthField { SecureField("Client Secret", text: $clientSecret) }
+            oauthField { TextField("Endereço de retorno (https://...)", text: $redirectURI).keyboardType(.URL) }
+
+            HStack(spacing: 10) {
+                Button {
+                    Haptics.light()
+                    if let url = URL(string: "https://developer.smartthings.com/docs/service-integrations/app-setup") { openURL(url) }
+                } label: {
+                    Label("Como registrar", systemImage: "safari")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(RemoteTheme.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                }
+                .buttonStyle(TactileButtonStyle(cornerRadius: 13, fillColor: RemoteTheme.surface))
+
+                Button {
+                    Haptics.medium()
+                    showLogin = true
+                } label: {
+                    Text("Entrar na Samsung")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(RemoteTheme.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                }
+                .buttonStyle(TactileButtonStyle(cornerRadius: 13, fillColor: RemoteTheme.keyCapPressed))
+                .disabled(!oauthApp.isValid || cloud.isBusySmartThings)
+                .opacity(oauthApp.isValid ? 1 : 0.5)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(RemoteTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(RemoteTheme.subtleRim, lineWidth: 1))
+        )
+    }
+
+    private func oauthField<Field: View>(@ViewBuilder _ field: () -> Field) -> some View {
+        field()
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .font(.system(size: 14, design: .monospaced))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(RemoteTheme.background)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(RemoteTheme.subtleRim, lineWidth: 1))
+            )
     }
 
     private var header: some View {
@@ -159,7 +245,7 @@ struct CloudAccountsSheet: View {
             }
 
             if !connected {
-                SecureField("Cole aqui o token (PAT)", text: pat)
+                SecureField(brand == .samsung ? "Cole aqui o token (vale 24 horas)" : "Cole aqui o token (PAT)", text: pat)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.system(size: 14, design: .monospaced))

@@ -15,6 +15,13 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
     static let pinsKey = "com.alanicolas.controletv.tofuPins.v1"
     private static let lock = NSLock()
 
+    /// Identifies the TV the certificate belongs to. Not the IP: the router may hand that to another device.
+    private let pinKey: String
+
+    init(pinKey: String) {
+        self.pinKey = pinKey
+    }
+
     static func isPrivateLANIPv4(_ host: String) -> Bool {
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return false }
@@ -61,22 +68,22 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         SHA256.hash(data: certificateData).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func storedPin(for host: String, defaults: UserDefaults = .standard) -> String? {
+    static func storedPin(for key: String, defaults: UserDefaults = .standard) -> String? {
         lock.lock(); defer { lock.unlock() }
-        return (defaults.dictionary(forKey: pinsKey) as? [String: String])?[host]
+        return (defaults.dictionary(forKey: pinsKey) as? [String: String])?[key]
     }
 
-    static func storePin(_ fingerprint: String, for host: String, defaults: UserDefaults = .standard) {
+    static func storePin(_ fingerprint: String, for key: String, defaults: UserDefaults = .standard) {
         lock.lock(); defer { lock.unlock() }
         var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
-        pins[host] = fingerprint
+        pins[key] = fingerprint
         defaults.set(pins, forKey: pinsKey)
     }
 
-    static func resetPin(for host: String, defaults: UserDefaults = .standard) {
+    static func resetPin(for key: String, defaults: UserDefaults = .standard) {
         lock.lock(); defer { lock.unlock() }
         var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
-        pins.removeValue(forKey: host)
+        pins.removeValue(forKey: key)
         defaults.set(pins, forKey: pinsKey)
     }
 
@@ -86,27 +93,41 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         (storedPin ?? "").isEmpty && !receivedMessage
     }
 
-    /// Certificate seen on a first connection, waiting for the TV to accept the pairing.
-    private var pendingPins: [String: String] = [:]
+    /// Up to v1.1 pins were stored by IP address. Moves them to the TV saved with that address.
+    static func migrateHostPins(to tvs: [(key: String, host: String)], defaults: UserDefaults = .standard) {
+        lock.lock(); defer { lock.unlock() }
+        guard var pins = defaults.dictionary(forKey: pinsKey) as? [String: String] else { return }
+        let hostPins = pins.filter { isPrivateLANIPv4($0.key) }
+        guard !hostPins.isEmpty else { return }
+        for tv in tvs where pins[tv.key] == nil {
+            if let pin = hostPins[tv.host] { pins[tv.key] = pin }
+        }
+        hostPins.keys.forEach { pins.removeValue(forKey: $0) }
+        defaults.set(pins, forKey: pinsKey)
+    }
 
-    func commitPin(for host: String) {
+    /// Certificate seen on a first connection, waiting for the TV to accept the pairing.
+    private var pendingPin: String?
+
+    func commitPin() {
         Self.lock.lock()
-        let pending = pendingPins.removeValue(forKey: host)
+        let pending = pendingPin
+        pendingPin = nil
         Self.lock.unlock()
-        if let pending { Self.storePin(pending, for: host) }
+        if let pending { Self.storePin(pending, for: pinKey) }
     }
 
     /// Returns false when a different certificate shows up within the same first-use attempt.
-    private func holdPin(_ fingerprint: String, for host: String) -> Bool {
+    private func holdPin(_ fingerprint: String) -> Bool {
         Self.lock.lock(); defer { Self.lock.unlock() }
-        if let pending = pendingPins[host] { return pending == fingerprint }
-        pendingPins[host] = fingerprint
+        if let pendingPin { return pendingPin == fingerprint }
+        pendingPin = fingerprint
         return true
     }
 
-    func discardPendingPins() {
+    func discardPendingPin() {
         Self.lock.lock(); defer { Self.lock.unlock() }
-        pendingPins.removeAll()
+        pendingPin = nil
     }
 
     static func leafFingerprint(of trust: SecTrust) -> String? {
@@ -116,17 +137,17 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         return fingerprint(of: data)
     }
 
-    /// Hosts whose last TLS handshake was rejected because the pinned certificate changed.
-    private static var rejectedHosts = Set<String>()
+    /// TVs whose last TLS handshake was rejected because the pinned certificate changed.
+    private static var rejectedKeys = Set<String>()
 
-    static func consumeRejection(for host: String) -> Bool {
+    static func consumeRejection(for key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return rejectedHosts.remove(host) != nil
+        return rejectedKeys.remove(key) != nil
     }
 
-    private static func markRejected(_ host: String) {
+    private static func markRejected(_ key: String) {
         lock.lock(); defer { lock.unlock() }
-        rejectedHosts.insert(host)
+        rejectedKeys.insert(key)
     }
 
     func urlSession(
@@ -143,9 +164,9 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
                 completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
-            switch Self.decide(stored: Self.storedPin(for: host), presented: presented) {
+            switch Self.decide(stored: Self.storedPin(for: pinKey), presented: presented) {
             case .firstUse:
-                if holdPin(presented, for: host) {
+                if holdPin(presented) {
                     completionHandler(.useCredential, URLCredential(trust: trust))
                 } else {
                     completionHandler(.cancelAuthenticationChallenge, nil)
@@ -153,9 +174,9 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
             case .match:
                 completionHandler(.useCredential, URLCredential(trust: trust))
             case .mismatch:
-                Self.markRejected(host)
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .tvCertificateChanged, object: nil, userInfo: ["host": host])
+                Self.markRejected(pinKey)
+                DispatchQueue.main.async { [pinKey] in
+                    NotificationCenter.default.post(name: .tvCertificateChanged, object: nil, userInfo: ["host": host, "tv": pinKey])
                 }
                 completionHandler(.cancelAuthenticationChallenge, nil)
             }
