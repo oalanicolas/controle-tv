@@ -223,6 +223,19 @@ struct StreamingApp: Identifiable, Equatable, Hashable, Sendable {
     let samsungFallbackId: String?
     let lgAppId: String
 
+    var logoAssetName: String { "logo_\(id)" }
+
+    /// Names the TV may report for this service (lowercased, accents kept simple).
+    var matchKeywords: [String] {
+        switch id {
+        case "prime": return ["prime video", "primevideo", "amazon"]
+        case "disney": return ["disney"]
+        case "appletv": return ["apple tv", "appletv"]
+        case "max": return ["max", "hbo"]
+        default: return [name.lowercased()]
+        }
+    }
+
     var tintColor: Color {
         let r = Double((tintHex >> 16) & 0xFF) / 255.0
         let g = Double((tintHex >> 8) & 0xFF) / 255.0

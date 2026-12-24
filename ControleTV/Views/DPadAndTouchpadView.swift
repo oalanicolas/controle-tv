@@ -20,7 +20,7 @@ struct AppleTouchPadView: View {
         GeometryReader { geo in
             let size = geo.size
             ZStack {
-                RoundedRectangle(cornerRadius: 38, style: .continuous)
+                RoundedRectangle(cornerRadius: 36, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [RemoteTheme.padTop, RemoteTheme.padBottom],
@@ -29,7 +29,7 @@ struct AppleTouchPadView: View {
                         )
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 38, style: .continuous)
+                        RoundedRectangle(cornerRadius: 36, style: .continuous)
                             .stroke(RemoteTheme.rimGradient, lineWidth: 0.5)
                     )
 
@@ -58,7 +58,7 @@ struct AppleTouchPadView: View {
                         .position(x: size.width - 52, y: size.height - 28)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in

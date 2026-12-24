@@ -510,6 +510,21 @@ final class RemoteViewModel: ObservableObject {
         controller?.sendBackspace()
     }
 
+    /// Opens a streaming service from the logo grid, preferring the ID the Samsung TV reported for its installed apps.
+    func launchStreaming(_ app: StreamingApp) {
+        if let match = installedApps.first(where: { installed in
+            let n = installed.name.lowercased()
+            if app.id == "max" {
+                return n == "max" || n.hasPrefix("max ") || n.contains("hbo")
+            }
+            return app.matchKeywords.contains(where: { n.contains($0) })
+        }) {
+            launchInstalledApp(match)
+            return
+        }
+        launchApp(app)
+    }
+
     func launchApp(_ app: StreamingApp) {
         Haptics.medium()
         showToast("Abrindo \(app.name)...")

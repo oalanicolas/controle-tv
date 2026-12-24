@@ -7,7 +7,7 @@ struct MainRemoteView: View {
     var body: some View {
         GeometryReader { proxy in
             let h = proxy.size.height
-            let padHeight = min(300, max(220, h * 0.33))
+            let padHeight = min(245, max(210, h * 0.30))
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -35,16 +35,16 @@ struct MainRemoteView: View {
 
                     Spacer(minLength: 16)
 
-                    primaryButtons
+                    coreActions
 
-                    Spacer(minLength: 16)
+                    Spacer(minLength: 12)
 
-                    lowerCluster
+                    volumeRow
 
-                    Spacer(minLength: 16)
+                    Spacer(minLength: 18)
 
-                    appsBar
-                        .padding(.bottom, 6)
+                    streamingGrid(tileHeight: min(80, max(64, h * 0.092)))
+                        .padding(.bottom, 8)
                 }
                 .padding(.horizontal, 24)
 
@@ -202,209 +202,121 @@ struct MainRemoteView: View {
             return "Desconectada"
         }
     }
+    // MARK: - Core actions (Voltar · Início · Play/Pause · Entradas)
 
-    // MARK: - Primary buttons (3 columns x 2 rows)
-
-    private var primaryButtons: some View {
-        VStack(spacing: 16) {
-            HStack {
-                circleButton(symbol: "chevron.backward", label: "Voltar") { viewModel.press(.back) }
-                Spacer()
-                circleButton(symbol: "tv", label: "Início") { viewModel.press(.home) }
-                Spacer()
-                circleButton(symbol: "rectangle.on.rectangle", label: "Entradas") { viewModel.press(.source) }
-            }
-            HStack {
-                circleButton(symbol: "backward.fill", label: "Retroceder", glyphSize: 19) { viewModel.press(.rewind) }
-                Spacer()
-                circleButton(symbol: "playpause.fill", label: "Reproduzir ou pausar", glyphSize: 21) { viewModel.press(.playPause) }
-                Spacer()
-                circleButton(symbol: "forward.fill", label: "Avançar", glyphSize: 19) { viewModel.press(.fastForward) }
-            }
+    private var coreActions: some View {
+        HStack {
+            circleButton(symbol: "chevron.backward", label: "Voltar") { viewModel.press(.back) }
+            Spacer()
+            circleButton(symbol: "tv", label: "Início") { viewModel.press(.home) }
+            Spacer()
+            circleButton(symbol: "playpause.fill", label: "Reproduzir ou pausar", glyphSize: 20) { viewModel.press(.playPause) }
+            Spacer()
+            circleButton(symbol: "rectangle.on.rectangle", label: "Entradas") { viewModel.press(.source) }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 2)
     }
 
-    private func circleButton(symbol: String, label: String, glyphSize: CGFloat = 21, action: @escaping () -> Void) -> some View {
+    private func circleButton(symbol: String, label: String, glyphSize: CGFloat = 20, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: glyphSize, weight: .medium))
                 .foregroundStyle(RemoteTheme.inkPrimary)
-                .frame(width: 62, height: 62)
+                .frame(width: 60, height: 60)
         }
         .buttonStyle(AppleButtonStyle(shape: .circle))
         .accessibilityLabel(label)
     }
 
-    // MARK: - Lower cluster
+    // MARK: - Volume row
 
-    private var lowerCluster: some View {
-        HStack {
-            volumePill
-
-            Spacer()
-
-            VStack(spacing: 16) {
-                Button {
-                    viewModel.press(.mute)
-                } label: {
-                    Image(systemName: viewModel.isMuted ? "speaker.slash.fill" : "speaker.slash")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(viewModel.isMuted ? Color.black : RemoteTheme.inkPrimary)
-                        .frame(width: 58, height: 58)
-                }
-                .buttonStyle(
-                    AppleButtonStyle(
-                        shape: .circle,
-                        fill: viewModel.isMuted ? Color.white.opacity(0.92) : RemoteTheme.surface,
-                        pressedFill: viewModel.isMuted ? Color.white.opacity(0.75) : RemoteTheme.keyCapPressed
-                    )
-                )
-                .accessibilityLabel("Mudo")
-
-                Button {
-                    Haptics.light()
-                    viewModel.showNumberPadSheet = true
-                } label: {
-                    Text("123")
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
+    private var volumeRow: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                Button { viewModel.press(.volumeDown) } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(RemoteTheme.inkPrimary)
-                        .frame(width: 58, height: 58)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(AppleButtonStyle(shape: .circle))
-                .accessibilityLabel("Teclado numérico")
-            }
+                .buttonStyle(PillHalfStyle())
+                .accessibilityLabel("Diminuir volume")
 
-            Spacer()
-
-            channelPill
-        }
-        .padding(.horizontal, 4)
-    }
-
-    private var volumePill: some View {
-        VStack(spacing: 0) {
-            Button { viewModel.press(.volumeUp) } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(RemoteTheme.inkPrimary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PillHalfStyle())
-            .accessibilityLabel("Aumentar volume")
-
-            Group {
-                if let vol = viewModel.volumeLevel {
-                    Text("\(vol)")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(viewModel.isMuted ? RemoteTheme.powerRed : Color.white.opacity(0.55))
-                        .contentTransition(.numericText())
-                } else {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.10))
-                        .frame(width: 22, height: 0.5)
+                Group {
+                    if let vol = viewModel.volumeLevel {
+                        Text("\(vol)")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(viewModel.isMuted ? RemoteTheme.powerRed : Color.white.opacity(0.6))
+                            .contentTransition(.numericText())
+                    } else {
+                        Image(systemName: "speaker.wave.2")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.35))
+                    }
                 }
-            }
-            .frame(height: 18)
-            .allowsHitTesting(false)
-
-            Button { viewModel.press(.volumeDown) } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(RemoteTheme.inkPrimary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PillHalfStyle())
-            .accessibilityLabel("Diminuir volume")
-        }
-        .frame(width: 64, height: 132)
-        .background(
-            Capsule()
-                .fill(RemoteTheme.surface)
-                .overlay(Capsule().stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
-        )
-    }
-
-    private var channelPill: some View {
-        VStack(spacing: 0) {
-            Button { viewModel.press(.channelUp) } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(RemoteTheme.inkPrimary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PillHalfStyle())
-            .accessibilityLabel("Próximo canal")
-
-            Text("CH")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .tracking(0.6)
-                .foregroundStyle(Color.white.opacity(0.35))
-                .frame(height: 18)
+                .frame(width: 44, height: 56)
                 .allowsHitTesting(false)
 
-            Button { viewModel.press(.channelDown) } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(RemoteTheme.inkPrimary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PillHalfStyle())
-            .accessibilityLabel("Canal anterior")
-        }
-        .frame(width: 64, height: 132)
-        .background(
-            Capsule()
-                .fill(RemoteTheme.surface)
-                .overlay(Capsule().stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
-        )
-    }
-
-    // MARK: - Apps
-
-    private var appsBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if !viewModel.installedApps.isEmpty {
-                    ForEach(viewModel.installedApps) { app in
-                        appChip(
-                            name: app.name,
-                            tint: StreamingApp.defaults.first(where: { $0.name.lowercased() == app.name.lowercased() })?.tintColor
-                                ?? Color.white.opacity(0.35)
-                        ) { viewModel.launchInstalledApp(app) }
-                    }
-                } else {
-                    ForEach(StreamingApp.defaults) { app in
-                        appChip(name: app.name, tint: app.tintColor) { viewModel.launchApp(app) }
-                    }
+                Button { viewModel.press(.volumeUp) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(RemoteTheme.inkPrimary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(PillHalfStyle())
+                .accessibilityLabel("Aumentar volume")
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 2)
+            .frame(height: 56)
+            .background(
+                Capsule()
+                    .fill(RemoteTheme.surface)
+                    .overlay(Capsule().stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
+            )
+
+            Button {
+                viewModel.press(.mute)
+            } label: {
+                Image(systemName: "speaker.slash.fill")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(viewModel.isMuted ? Color.black : RemoteTheme.inkPrimary)
+                    .frame(width: 56, height: 56)
+            }
+            .buttonStyle(
+                AppleButtonStyle(
+                    shape: .circle,
+                    fill: viewModel.isMuted ? Color.white.opacity(0.92) : RemoteTheme.surface,
+                    pressedFill: viewModel.isMuted ? Color.white.opacity(0.75) : RemoteTheme.keyCapPressed
+                )
+            )
+            .accessibilityLabel("Mudo")
         }
-        .padding(.horizontal, -24)
     }
 
-    private func appChip(name: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 6, height: 6)
-                Text(name)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(RemoteTheme.inkPrimary)
-                    .lineLimit(1)
+    // MARK: - Streaming grid (4 x 2)
+
+    private func streamingGrid(tileHeight: CGFloat) -> some View {
+        let apps = StreamingApp.defaults
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        return LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(apps) { app in
+                Button {
+                    viewModel.launchStreaming(app)
+                } label: {
+                    Image(app.logoAssetName)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: tileHeight, height: tileHeight)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: tileHeight)
+                }
+                .buttonStyle(AppleButtonStyle(shape: .rounded(18)))
+                .accessibilityLabel(app.name)
             }
-            .padding(.horizontal, 13)
-            .frame(height: 34)
         }
-        .buttonStyle(AppleButtonStyle(shape: .capsule, fill: RemoteTheme.chip, pressedFill: RemoteTheme.keyCapPressed))
     }
 }
 
