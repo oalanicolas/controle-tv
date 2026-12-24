@@ -1,0 +1,8 @@
+.derived/
+.derived-device/
+screens/
+screens.tgz
+screens*.tgz
+*.xcuserstate
+xcuserdata/
+.DS_Store
