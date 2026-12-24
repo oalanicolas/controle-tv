@@ -193,6 +193,8 @@ final class TVDiscoveryService: ObservableObject {
 
     // MARK: - Unicast /24 Probes
 
+    static func probeForRefresh(ip: String) async -> TVDevice? { await probeHost(ip: ip) }
+
     private static func probeHost(ip: String) async -> TVDevice? {
         // 1. Samsung Tizen REST info probe (http://<ip>:8001/api/v2/)
         if let samsung = await probeSamsung(ip: ip) {

@@ -44,6 +44,9 @@ final class RemoteViewModel: ObservableObject {
     private var localState: TVConnectionState = .disconnected
     private var localConnectStartedAt: Date?
     private var cloudMuted = false
+    private var addressRefreshTask: Task<Void, Never>?
+    private var lastAddressRefreshAt: Date?
+    private var appIsActive = true
     private var cloudStatusTask: Task<Void, Never>?
     private var certObserver: NSObjectProtocol?
 
@@ -186,6 +189,9 @@ final class RemoteViewModel: ObservableObject {
                 self.store.markConnected(for: device.id)
             }
             self.refreshTransport()
+            if case .failed = newState {
+                self.scheduleAddressRefreshIfNeeded()
+            }
         }
         newController.onTokenInvalidated = { [weak self] in
             self?.store.clearToken(for: device.id)
@@ -193,6 +199,9 @@ final class RemoteViewModel: ObservableObject {
         newController.onAppsUpdate = { [weak self] apps in
             self?.installedApps = apps
             AppGroup.saveInstalledApps(apps, for: device.id)
+        }
+        newController.onCommandSendFailed = { [weak self] in
+            self?.showToast("Reconectando à TV...")
         }
         newController.onTokenReceived = { [weak self] token in
             self?.store.updateToken(for: device.id, token: token)
@@ -370,6 +379,34 @@ final class RemoteViewModel: ObservableObject {
     private var usesCloud: Bool {
         refreshTransport()
         return activeTransport == .cloud
+    }
+
+    /// Called by the remote screen when the scene phase changes.
+    func handleScenePhaseActive(_ active: Bool) {
+        appIsActive = active
+        guard active, !isDemoMode, controller != nil, let tv = activeTV, tv.hasLocalAddress else { return }
+        // The socket may have gone stale while the iPhone was locked or the app backgrounded.
+        controller?.verifyConnectionOrReconnect()
+    }
+
+    /// Local reconnect kept failing: look for the TV at a new IP (DHCP change) in the background.
+    private func scheduleAddressRefreshIfNeeded() {
+        guard !usesCloud, appIsActive, addressRefreshTask == nil, let tv = activeTV, tv.hasLocalAddress else { return }
+        if let last = lastAddressRefreshAt, Date().timeIntervalSince(last) < 45 { return }
+        lastAddressRefreshAt = Date()
+        addressRefreshTask = Task { @MainActor [weak self] in
+            let found = await TVAddressRefresher.locate(device: tv)
+            guard let self else { return }
+            self.addressRefreshTask = nil
+            guard self.activeTV?.id == tv.id else { return }
+            if let found, found.ipAddress != tv.ipAddress {
+                self.store.updateDetails(id: tv.id, name: tv.name, ipAddress: found.ipAddress, brand: tv.brand, macAddress: found.macAddress ?? tv.macAddress)
+                if let updated = self.store.savedTVs.first(where: { $0.id == tv.id }) {
+                    self.showToast("\(tv.name) mudou de endereço na rede. Reconectando...")
+                    self.connect(to: updated)
+                }
+            }
+        }
     }
 
     func reconnect() {
@@ -553,7 +590,15 @@ final class RemoteViewModel: ObservableObject {
         let preferCloud = usesCloud
         Task { [weak self] in
             guard let self else { return }
-            let outcome = await StreamingAppLauncher.launch(service: app, on: tv, preferCloud: preferCloud)
+            var outcome = await StreamingAppLauncher.launch(service: app, on: tv, preferCloud: preferCloud)
+            if !outcome.success, !outcome.notInstalled, !preferCloud, tv.hasLocalAddress,
+               let found = await TVAddressRefresher.locate(device: tv), found.ipAddress != tv.ipAddress {
+                self.store.updateDetails(id: tv.id, name: tv.name, ipAddress: found.ipAddress, brand: tv.brand, macAddress: found.macAddress ?? tv.macAddress)
+                if let updated = self.store.savedTVs.first(where: { $0.id == tv.id }) {
+                    outcome = await StreamingAppLauncher.launch(service: app, on: updated, preferCloud: false)
+                    if self.activeTV?.id == tv.id { self.connect(to: updated) }
+                }
+            }
             self.reportLaunch(ok: outcome.success, name: app.name, notInstalled: outcome.notInstalled)
         }
     }

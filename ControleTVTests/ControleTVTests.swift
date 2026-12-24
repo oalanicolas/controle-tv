@@ -499,4 +499,26 @@ extension ControleTVTests {
         XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.502, neutral: 0.5), HardwareVolumeLogic.Direction.none)
         XCTAssertEqual(HardwareVolumeLogic.neutral, 0.5)
     }
+    func testKeepAliveSettings() {
+        XCTAssertEqual(WebSocketKeepAlive.interval, 15)
+        XCTAssertLessThanOrEqual(WebSocketKeepAlive.pongTimeout, 5)
+    }
+
+    func testMACAddressMatching() {
+        XCTAssertTrue(MACAddress.matches("AA:BB:CC:11:22:33", "aa-bb-cc-11-22-33"))
+        XCTAssertFalse(MACAddress.matches("AA:BB:CC:11:22:33", "AA:BB:CC:11:22:34"))
+        XCTAssertFalse(MACAddress.matches(nil, "AA:BB:CC:11:22:33"))
+        XCTAssertNil(MACAddress.normalized("123"))
+    }
+
+    func testAddressRefreshIdentity() {
+        let saved = TVDevice(name: "[TV] Sala", brand: .samsung, ipAddress: "192.168.1.42", macAddress: "AA:BB:CC:11:22:33")
+        let moved = TVDevice(name: "[TV] Sala", brand: .samsung, ipAddress: "192.168.1.57", macAddress: "aa:bb:cc:11:22:33")
+        let other = TVDevice(name: "[TV] Quarto", brand: .samsung, ipAddress: "192.168.1.58", macAddress: "AA:BB:CC:99:99:99")
+        XCTAssertTrue(TVAddressRefresher.isSameTV(saved, moved, strict: true))
+        XCTAssertFalse(TVAddressRefresher.isSameTV(saved, other, strict: true))
+        let lgSaved = TVDevice(name: "LG webOS (192.168.1.60)", brand: .lg, ipAddress: "192.168.1.60")
+        let lgFound = TVDevice(name: "LG webOS (192.168.1.61)", brand: .lg, ipAddress: "192.168.1.61")
+        XCTAssertFalse(TVAddressRefresher.isSameTV(lgSaved, lgFound, strict: true))
+    }
 }

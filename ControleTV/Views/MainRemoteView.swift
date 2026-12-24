@@ -107,7 +107,10 @@ struct MainRemoteView: View {
             syncHardwareVolume()
         }
         .onDisappear { hardwareVolume.deactivate() }
-        .onChange(of: scenePhase) { _, _ in syncHardwareVolume() }
+        .onChange(of: scenePhase) { _, phase in
+            syncHardwareVolume()
+            viewModel.handleScenePhaseActive(phase == .active)
+        }
         .onChange(of: hardwareVolume.isEnabled) { _, _ in syncHardwareVolume() }
         .onChange(of: hardwareVolumeShouldRun) { _, _ in syncHardwareVolume() }
         .sheet(isPresented: $viewModel.showDiscoverySheet) {

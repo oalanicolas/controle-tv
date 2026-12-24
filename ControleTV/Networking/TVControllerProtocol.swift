@@ -8,6 +8,8 @@ protocol TVController: AnyObject {
     var onInputsUpdate: (([TVInputSource]) -> Void)? { get set }
     var onAppsUpdate: (([TVInstalledApp]) -> Void)? { get set }
     var onTokenInvalidated: (() -> Void)? { get set }
+    /// Reports a command that failed to send (socket died silently) and is being retried after reconnect.
+    var onCommandSendFailed: (() -> Void)? { get set }
 
     func connect()
     func disconnect()
@@ -20,6 +22,8 @@ protocol TVController: AnyObject {
     func moveCursor(dx: Int, dy: Int)
     func clickCursor()
     func scrollCursor(dx: Int, dy: Int)
+    /// Called when the app returns to the foreground: ping the socket and reconnect if it went stale.
+    func verifyConnectionOrReconnect()
 }
 
 extension TVController {
@@ -31,6 +35,11 @@ extension TVController {
         get { nil }
         set { }
     }
+    var onCommandSendFailed: (() -> Void)? {
+        get { nil }
+        set { }
+    }
+    func verifyConnectionOrReconnect() {}
 }
 
 /// An app installed on the TV (reported by the TV itself).
