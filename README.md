@@ -20,9 +20,11 @@ Controle remoto universal nativo para iPhone, feito em SwiftUI, para TVs **Samsu
 
 ## Segurança na rede local
 
-As TVs usam certificados autoassinados. O app fixa o certificado de cada TV na primeira conexão (Trust-On-First-Use, impressão digital SHA-256) e bloqueia a conexão se o certificado mudar, com opção de confiar novamente. Só endereços IPv4 privados da rede local são aceitos.
+As TVs usam certificados autoassinados. O app fixa o certificado de cada TV no primeiro pareamento aceito (Trust-On-First-Use, impressão digital SHA-256) e bloqueia a conexão se o certificado mudar, com opção de confiar novamente. Só endereços IPv4 privados da rede local são aceitos.
 
-Os tokens pessoais (PAT) do SmartThings e do LG ThinQ ficam no Chaveiro do iOS, nunca em texto aberto.
+Depois que o certificado é fixado, o app não volta para a conexão sem criptografia (`ws://`), que fica reservada a TVs antigas sem TLS.
+
+As chaves de pareamento das TVs e os tokens pessoais (PAT) do SmartThings e do LG ThinQ ficam no Chaveiro do iOS, nunca em texto aberto.
 
 ## Como compilar
 

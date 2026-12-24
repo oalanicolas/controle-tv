@@ -58,7 +58,17 @@ enum WakeOnLAN {
         return "\(parts[0]).\(parts[1]).\(parts[2]).255"
     }
 
-    /// Sends the WoL magic packet via UDP broadcast to port 9 on both subnet broadcast and 255.255.255.255.
+    /// The TV's own address comes first: iOS blocks broadcast without Apple's multicast entitlement,
+    /// so on an iPhone the unicast copy is the one expected to go out.
+    static func targets(for ipAddress: String?) -> [String] {
+        var result: [String] = []
+        if let ipAddress, LocalNetworkTLSDelegate.isPrivateLANIPv4(ipAddress) { result.append(ipAddress) }
+        if let subnet = subnetBroadcast(for: ipAddress) { result.append(subnet) }
+        result.append("255.255.255.255")
+        return result
+    }
+
+    /// Sends the WoL magic packet via UDP to the TV itself and to the broadcast addresses.
     @discardableResult
     static func wake(macAddress: String, ipAddress: String? = nil, port: UInt16 = 9) throws -> Bool {
         guard let packet = makeMagicPacket(macAddress: macAddress) else {
@@ -83,13 +93,8 @@ enum WakeOnLAN {
             throw Error.socketFailed(errno)
         }
 
-        var targets = ["255.255.255.255"]
-        if let subnet = subnetBroadcast(for: ipAddress), !targets.contains(subnet) {
-            targets.insert(subnet, at: 0)
-        }
-
         var sentAny = false
-        for target in targets {
+        for target in targets(for: ipAddress) {
             var addr = sockaddr_in()
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             addr.sin_family = sa_family_t(AF_INET)

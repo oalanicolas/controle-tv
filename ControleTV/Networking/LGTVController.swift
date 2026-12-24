@@ -7,8 +7,14 @@ final class LGTVController: TVController {
     var onVolumeUpdate: ((Int?, Bool?) -> Void)?
     var onInputsUpdate: (([TVInputSource]) -> Void)?
 
+    var onMACReceived: ((String) -> Void)?
+
     private let device: TVDevice
+    private let ports: TVPorts
+    private let timing: TVWakeTiming
+    private let sendWakePacket: (String, String) -> Void
     private var clientKey: String?
+    private var macAddress: String?
     private let tlsDelegate = LocalNetworkTLSDelegate()
     private var session: URLSession?
     private var mainSocket: URLSessionWebSocketTask?
@@ -27,16 +33,33 @@ final class LGTVController: TVController {
     private var registerSentForSocket = false
     private var pendingRequests: [String: String] = [:] // id -> uri
 
-    init(device: TVDevice) {
+    private var receivedMessage = false
+    private var pending = PendingCommandQueue()
+    /// Button frames waiting for the pointer socket the TV opens after registration.
+    private var pendingPointerFrames: [String] = []
+    private var pointerRequestId: String?
+    private var wiredIsConnected = false
+    private var wakeTask: Task<Void, Never>?
+
+    init(
+        device: TVDevice,
+        ports: TVPorts = TVPorts(secure: 3001, insecure: 3000),
+        timing: TVWakeTiming = TVWakeTiming(),
+        sendWakePacket: @escaping (String, String) -> Void = { mac, ip in _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: ip) }
+    ) {
         self.device = device
+        self.ports = ports
+        self.timing = timing
+        self.sendWakePacket = sendWakePacket
         self.clientKey = device.authToken
+        self.macAddress = device.macAddress
     }
 
     // MARK: - Static Protocol Helpers (Unit Tested)
 
-    static func buildWebSocketURL(ip: String, secure: Bool) -> URL? {
+    static func buildWebSocketURL(ip: String, secure: Bool, port: Int? = nil) -> URL? {
         let scheme = secure ? "wss" : "ws"
-        let port = secure ? 3001 : 3000
+        let port = port ?? (secure ? 3001 : 3000)
         return URL(string: "\(scheme)://\(ip):\(port)")
     }
 
@@ -198,6 +221,15 @@ final class LGTVController: TVController {
     }
 
     func disconnect() {
+        wakeTask?.cancel()
+        wakeTask = nil
+        pending.removeAll()
+        tlsDelegate.discardPendingPins()
+        teardownSocket()
+        state = .disconnected
+    }
+
+    private func teardownSocket() {
         pingTask?.cancel()
         pingTask = nil
         receiveTask?.cancel()
@@ -209,12 +241,16 @@ final class LGTVController: TVController {
         session?.invalidateAndCancel()
         session = nil
         pendingRequests.removeAll()
-        state = .disconnected
+        pendingPointerFrames.removeAll()
+        pointerRequestId = nil
     }
 
     private func openMainSocket(secure: Bool) {
-        disconnect()
-        guard let url = Self.buildWebSocketURL(ip: device.ipAddress, secure: secure) else {
+        teardownSocket()
+        receivedMessage = false
+        guard let url = Self.buildWebSocketURL(
+            ip: device.ipAddress, secure: secure, port: secure ? ports.secure : ports.insecure
+        ) else {
             state = .failed("Endereço IP inválido.")
             return
         }
@@ -253,7 +289,8 @@ final class LGTVController: TVController {
             while !Task.isCancelled {
                 do {
                     let msg = try await task.receive()
-                    guard let self else { return }
+                    guard let self, self.mainSocket === task else { return }
+                    self.receivedMessage = true
                     switch msg {
                     case .string(let text):
                         self.handleIncomingText(text)
@@ -265,14 +302,19 @@ final class LGTVController: TVController {
                         break
                     }
                 } catch {
-                    guard let self, !Task.isCancelled else { return }
+                    guard let self, !Task.isCancelled, self.mainSocket === task else { return }
                     if LocalNetworkTLSDelegate.consumeRejection(for: self.device.ipAddress) {
-                        self.state = .failed("O certificado desta TV mudou. Por segurança a conexão foi bloqueada.")
-                    } else if secure && !self.didFallbackToInsecure && !self.state.isConnected {
+                        self.connectionLost("O certificado desta TV mudou. Por segurança a conexão foi bloqueada.")
+                    } else if case .pairing = self.state {
+                        self.connectionLost("A TV LG não autorizou a conexão. Tente novamente.")
+                    } else if secure, !self.didFallbackToInsecure, LocalNetworkTLSDelegate.allowsInsecureFallback(
+                        storedPin: LocalNetworkTLSDelegate.storedPin(for: self.device.ipAddress),
+                        receivedMessage: self.receivedMessage
+                    ) {
                         self.didFallbackToInsecure = true
                         self.openMainSocket(secure: false)
                     } else {
-                        self.state = .failed("Não foi possível conectar à TV LG.")
+                        self.connectionLost("Não foi possível conectar à TV LG.")
                     }
                     return
                 }
@@ -318,14 +360,17 @@ final class LGTVController: TVController {
                 self.clientKey = key
                 onTokenReceived?(key)
             }
+            tlsDelegate.commitPin(for: device.ipAddress)
             state = .connected
             bootstrapConnectedState()
+            pending.drain().forEach { $0() }
 
         case "response":
             if id == registerRequestId, (payload?["pairingType"] as? String) == "PROMPT" {
                 state = .pairing("Olhe para a tela da TV LG e clique em Permitir.")
                 return
             }
+            if id == pointerRequestId { pointerRequestId = nil }
             guard let id, let uri = pendingRequests.removeValue(forKey: id) else { return }
             handleResponse(uri: uri, payload: payload)
 
@@ -335,7 +380,15 @@ final class LGTVController: TVController {
                 return
             }
             if id == registerRequestId {
-                state = .failed("Pareamento recusado na TV LG. Tente novamente.")
+                connectionLost("Pareamento recusado na TV LG. Tente novamente.")
+                return
+            }
+            if let id {
+                pendingRequests.removeValue(forKey: id)
+                if id == pointerRequestId {
+                    pointerRequestId = nil
+                    pendingPointerFrames.removeAll()
+                }
             }
 
         default:
@@ -346,7 +399,27 @@ final class LGTVController: TVController {
     private func bootstrapConnectedState() {
         sendSSAP(uri: "ssap://audio/getVolume")
         sendSSAP(uri: "ssap://tv/getExternalInputList")
-        sendSSAP(uri: "ssap://com.webos.service.networkinput/getPointerInputSocket")
+        requestPointerSocket()
+        if (macAddress ?? "").isEmpty {
+            sendSSAP(uri: "ssap://com.webos.service.connectionmanager/getStatus")
+            sendSSAP(uri: "ssap://com.webos.service.connectionmanager/getinfo")
+        }
+    }
+
+    private func requestPointerSocket() {
+        guard pointerRequestId == nil else { return }
+        pointerRequestId = sendSSAP(uri: "ssap://com.webos.service.networkinput/getPointerInputSocket")
+    }
+
+    /// Picks the MAC of the adapter in use from `connectionmanager/getinfo`.
+    static func extractMAC(from payload: [String: Any], wiredIsConnected: Bool) -> String? {
+        func mac(_ key: String) -> String? {
+            guard let raw = (payload[key] as? [String: Any])?["macAddress"] as? String,
+                  let bytes = WakeOnLAN.parseMAC(raw), bytes.contains(where: { $0 != 0 }) else { return nil }
+            return raw.uppercased()
+        }
+        let wired = mac("wiredInfo"), wifi = mac("wifiInfo")
+        return wiredIsConnected ? (wired ?? wifi) : (wifi ?? wired)
     }
 
     private func handleResponse(uri: String, payload: [String: Any]?) {
@@ -382,6 +455,15 @@ final class LGTVController: TVController {
                 openPointerSocket(url: url)
             }
 
+        case "ssap://com.webos.service.connectionmanager/getStatus":
+            wiredIsConnected = ((payload["wired"] as? [String: Any])?["state"] as? String) == "connected"
+
+        case "ssap://com.webos.service.connectionmanager/getinfo":
+            if let mac = Self.extractMAC(from: payload, wiredIsConnected: wiredIsConnected) {
+                macAddress = mac
+                onMACReceived?(mac)
+            }
+
         default:
             break
         }
@@ -393,25 +475,33 @@ final class LGTVController: TVController {
         let socket = session.webSocketTask(with: url)
         self.pointerSocket = socket
         socket.resume()
+        // URLSession holds these until the handshake completes.
+        let frames = pendingPointerFrames
+        pendingPointerFrames.removeAll()
+        frames.forEach { sendPointerFrame($0) }
     }
 
     // MARK: - Commands
 
     func sendKey(_ key: RemoteKey) {
         if key == .power {
-            if state.isConnected {
-                sendSSAP(uri: "ssap://system/turnOff")
-            } else if let mac = device.macAddress, !mac.isEmpty {
-                _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: device.ipAddress)
-            }
+            pressPower()
             return
         }
+        whenConnected { [weak self] in self?.sendConnectedKey(key) }
+    }
 
-        if !state.isConnected {
-            connect()
+    private func pressPower() {
+        if state.isConnected {
+            sendSSAP(uri: "ssap://system/turnOff")
             return
         }
+        if case .pairing = state { return }
+        guard wakeTask == nil else { return }
+        startWaking(mac: macAddress)
+    }
 
+    private func sendConnectedKey(_ key: RemoteKey) {
         switch key {
         case .volumeUp:
             sendSSAP(uri: "ssap://audio/volumeUp")
@@ -448,11 +538,12 @@ final class LGTVController: TVController {
 
     func sendText(_ text: String) {
         guard !text.isEmpty else { return }
-        if !state.isConnected { connect(); return }
-        sendSSAP(uri: "ssap://com.webos.service.ime/insertText", payload: [
-            "text": text,
-            "replace": 0
-        ])
+        whenConnected { [weak self] in
+            self?.sendSSAP(uri: "ssap://com.webos.service.ime/insertText", payload: [
+                "text": text,
+                "replace": 0
+            ])
+        }
     }
 
     func sendEnter() {
@@ -460,19 +551,22 @@ final class LGTVController: TVController {
         sendSSAP(uri: "ssap://com.webos.service.ime/sendEnterKey")
     }
 
-    func sendBackspace() {
-        guard state.isConnected else { return }
+    func sendBackspace() -> Bool {
+        guard state.isConnected else { return true }
         sendSSAP(uri: "ssap://com.webos.service.ime/deleteCharacters", payload: ["count": 1])
+        return true
     }
 
     func launchApp(_ app: StreamingApp) {
-        if !state.isConnected { connect(); return }
-        sendSSAP(uri: "ssap://system.launcher/launch", payload: ["id": app.lgAppId])
+        whenConnected { [weak self] in
+            self?.sendSSAP(uri: "ssap://system.launcher/launch", payload: ["id": app.lgAppId])
+        }
     }
 
     func switchInput(_ input: TVInputSource) {
-        if !state.isConnected { connect(); return }
-        sendSSAP(uri: "ssap://tv/switchInput", payload: ["inputId": input.id])
+        whenConnected { [weak self] in
+            self?.sendSSAP(uri: "ssap://tv/switchInput", payload: ["inputId": input.id])
+        }
     }
 
     func moveCursor(dx: Int, dy: Int) {
@@ -503,10 +597,12 @@ final class LGTVController: TVController {
         return "\(prefix)_\(requestCounter)"
     }
 
-    private func sendSSAP(uri: String, payload: [String: Any]? = nil) {
+    @discardableResult
+    private func sendSSAP(uri: String, payload: [String: Any]? = nil) -> String {
         let id = nextRequestId()
         pendingRequests[id] = uri
         sendJSON(Self.makeRequestPayload(id: id, uri: uri, payload: payload))
+        return id
     }
 
     private func sendJSON(_ object: [String: Any]) {
@@ -518,25 +614,83 @@ final class LGTVController: TVController {
         socket.send(.string(text)) { error in
             if error != nil {
                 Task { @MainActor in
+                    guard self.mainSocket === socket, self.state.isConnected else { return }
                     self.state = .disconnected
                 }
             }
         }
     }
 
+    /// Button presses wait for the pointer socket; cursor movement is only useful live.
     private func sendPointerFrame(_ frame: String) {
-        guard let pointerSocket else {
-            sendSSAP(uri: "ssap://com.webos.service.networkinput/getPointerInputSocket")
+        guard let socket = pointerSocket else {
+            if !frame.hasPrefix("type:move"), pendingPointerFrames.count < PendingCommandQueue.limit {
+                pendingPointerFrames.append(frame)
+            }
+            requestPointerSocket()
             return
         }
-        pointerSocket.send(.string(frame)) { [weak self] error in
+        socket.send(.string(frame)) { [weak self] error in
             if error != nil {
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.pointerSocket === socket else { return }
                     self.pointerSocket = nil
-                    self.sendSSAP(uri: "ssap://com.webos.service.networkinput/getPointerInputSocket")
+                    self.requestPointerSocket()
                 }
             }
         }
+    }
+
+    /// Keeps trying to connect while the TV boots, without ever replaying the power key.
+    private func startWaking(mac: String?) {
+        wakeTask?.cancel()
+        // A live attempt can finish; anything else is a dead socket that would block the retries.
+        if state != .connecting { teardownSocket() }
+        state = .connecting
+        let hasMAC = !(mac ?? "").isEmpty
+        wakeTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(min(self?.timing.wakeTimeout ?? 0, hasMAC ? .infinity : 10))
+            while !Task.isCancelled, Date() < deadline {
+                guard let self else { return }
+                if self.state.isConnected { self.wakeTask = nil; return }
+                if case .pairing = self.state, self.mainSocket != nil { self.wakeTask = nil; return }
+                if let mac, !mac.isEmpty { self.sendWakePacket(mac, self.device.ipAddress) }
+                if self.mainSocket == nil {
+                    self.didFallbackToInsecure = false
+                    self.openMainSocket(secure: true)
+                }
+                try? await Task.sleep(nanoseconds: UInt64(self.timing.wakeInterval * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.wakeTask = nil
+            if !self.state.isConnected {
+                self.teardownSocket()
+                self.state = .failed(hasMAC
+                    ? "A TV não respondeu ao sinal para ligar. Verifique o endereço MAC e a opção de ligar pela rede na TV."
+                    : "A TV não respondeu. Para ligá-la pelo app, informe o endereço MAC dela.")
+            }
+        }
+    }
+
+    /// Runs now if connected; otherwise reconnects if needed and runs once the TV lets us in.
+    /// While the TV shows its permission prompt the press is ignored, so the prompt stays open.
+    private func whenConnected(_ action: @escaping () -> Void) {
+        switch state {
+        case .connected:
+            action()
+        case .connecting:
+            pending.enqueue(action)
+        case .pairing:
+            break
+        case .disconnected, .failed:
+            pending.enqueue(action)
+            connect()
+        }
+    }
+
+    /// Closes the current attempt. While waking the TV the retry loop keeps going.
+    private func connectionLost(_ message: String) {
+        teardownSocket()
+        state = wakeTask == nil ? .failed(message) : .connecting
     }
 }

@@ -9,7 +9,8 @@ extension Notification.Name {
 
 /// Trust-On-First-Use pinning for self-signed TV certificates (Samsung :8002, LG :3001).
 /// Only private LAN IPv4 hosts are eligible. On first connection the leaf certificate SHA-256
-/// is stored; later connections must present the same certificate, otherwise the connection is rejected.
+/// is held for the attempt and stored only after the TV accepts the pairing (`commitPin`); later
+/// connections must present the same certificate, otherwise the connection is rejected.
 final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     static let pinsKey = "com.alanicolas.controletv.tofuPins.v1"
     private static let lock = NSLock()
@@ -79,6 +80,35 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         defaults.set(pins, forKey: pinsKey)
     }
 
+    /// Plain ws:// is only for older TVs that never completed a TLS session. Once a certificate is pinned,
+    /// or the TV already answered on this attempt, falling back would expose the pairing key.
+    static func allowsInsecureFallback(storedPin: String?, receivedMessage: Bool) -> Bool {
+        (storedPin ?? "").isEmpty && !receivedMessage
+    }
+
+    /// Certificate seen on a first connection, waiting for the TV to accept the pairing.
+    private var pendingPins: [String: String] = [:]
+
+    func commitPin(for host: String) {
+        Self.lock.lock()
+        let pending = pendingPins.removeValue(forKey: host)
+        Self.lock.unlock()
+        if let pending { Self.storePin(pending, for: host) }
+    }
+
+    /// Returns false when a different certificate shows up within the same first-use attempt.
+    private func holdPin(_ fingerprint: String, for host: String) -> Bool {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        if let pending = pendingPins[host] { return pending == fingerprint }
+        pendingPins[host] = fingerprint
+        return true
+    }
+
+    func discardPendingPins() {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        pendingPins.removeAll()
+    }
+
     static func leafFingerprint(of trust: SecTrust) -> String? {
         guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
               let leaf = chain.first else { return nil }
@@ -110,13 +140,16 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
            let trust = space.serverTrust {
             let host = space.host
             guard let presented = Self.leafFingerprint(of: trust) else {
-                completionHandler(.useCredential, URLCredential(trust: trust))
+                completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
             switch Self.decide(stored: Self.storedPin(for: host), presented: presented) {
             case .firstUse:
-                Self.storePin(presented, for: host)
-                completionHandler(.useCredential, URLCredential(trust: trust))
+                if holdPin(presented, for: host) {
+                    completionHandler(.useCredential, URLCredential(trust: trust))
+                } else {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                }
             case .match:
                 completionHandler(.useCredential, URLCredential(trust: trust))
             case .mismatch:

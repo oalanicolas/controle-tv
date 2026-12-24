@@ -7,6 +7,13 @@ struct SamsungDeviceInfo: Equatable, Sendable {
     let tokenAuthSupport: Bool
 }
 
+enum SamsungPowerProbe: Equatable, Sendable {
+    case on
+    /// The TV answers on the network with the screen off.
+    case standby
+    case unreachable
+}
+
 @MainActor
 final class SamsungTVController: TVController {
     var onStateChange: ((TVConnectionState) -> Void)?
@@ -18,6 +25,10 @@ final class SamsungTVController: TVController {
     private var didRepairAfterUnauthorized = false
 
     private let device: TVDevice
+    private let ports: TVPorts
+    private let timing: TVWakeTiming
+    private let sendWakePacket: (String, String) -> Void
+    private let probePower: (String) async -> SamsungPowerProbe
     private var token: String?
     private let tlsDelegate = LocalNetworkTLSDelegate()
     private var session: URLSession?
@@ -28,10 +39,27 @@ final class SamsungTVController: TVController {
         didSet { onStateChange?(state) }
     }
     private var didFallbackToInsecure = false
-    private var pendingKeyQueue: [RemoteKey] = []
+    private var receivedMessage = false
+    private var pending = PendingCommandQueue()
+    private var wakeTask: Task<Void, Never>?
+    private var wokeByUser = false
+    private var isProbingPower = false
+    /// Text this app last put in the TV's focused field. The TV replaces the whole field on each
+    /// SendInputString, so erasing means sending it again without the last character.
+    private var fieldText = ""
 
-    init(device: TVDevice) {
+    init(
+        device: TVDevice,
+        ports: TVPorts = TVPorts(secure: 8002, insecure: 8001),
+        timing: TVWakeTiming = TVWakeTiming(),
+        sendWakePacket: @escaping (String, String) -> Void = { mac, ip in _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: ip) },
+        probePower: @escaping (String) async -> SamsungPowerProbe = SamsungTVController.fetchPower
+    ) {
         self.device = device
+        self.ports = ports
+        self.timing = timing
+        self.sendWakePacket = sendWakePacket
+        self.probePower = probePower
         self.token = device.authToken
     }
 
@@ -41,10 +69,11 @@ final class SamsungTVController: TVController {
         ip: String,
         secure: Bool,
         appName: String = "ControleTV",
-        token: String? = nil
+        token: String? = nil,
+        port: Int? = nil
     ) -> URL? {
         let scheme = secure ? "wss" : "ws"
-        let port = secure ? 8002 : 8001
+        let port = port ?? (secure ? 8002 : 8001)
         let encodedName = Data(appName.utf8).base64EncodedString()
         var urlString = "\(scheme)://\(ip):\(port)/api/v2/channels/samsung.remote.control?name=\(encodedName)"
         if let token, !token.isEmpty {
@@ -156,6 +185,24 @@ final class SamsungTVController: TVController {
         )
     }
 
+    /// Older firmware omits PowerState; if it answers at all, the TV is on.
+    static func parsePower(data: Data) -> SamsungPowerProbe {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .unreachable }
+        let value = (root["device"] as? [String: Any])?["PowerState"] as? String
+        return value?.lowercased() == "standby" ? .standby : .on
+    }
+
+    static func fetchPower(ip: String) async -> SamsungPowerProbe {
+        guard let url = URL(string: "http://\(ip):8001/api/v2/") else { return .unreachable }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1.5
+        config.timeoutIntervalForResource = 2
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, _) = try? await session.data(from: url) else { return .unreachable }
+        return parsePower(data: data)
+    }
+
     static func makeInstalledAppsRequest() -> [String: Any] {
         [
             "method": "ms.channel.emit",
@@ -207,6 +254,17 @@ final class SamsungTVController: TVController {
     }
 
     func disconnect() {
+        wakeTask?.cancel()
+        wakeTask = nil
+        wokeByUser = false
+        pending.removeAll()
+        fieldText = ""
+        tlsDelegate.discardPendingPins()
+        teardownSocket()
+        state = .disconnected
+    }
+
+    private func teardownSocket() {
         pingTask?.cancel()
         pingTask = nil
         receiveTask?.cancel()
@@ -215,12 +273,14 @@ final class SamsungTVController: TVController {
         webSocketTask = nil
         session?.invalidateAndCancel()
         session = nil
-        state = .disconnected
     }
 
     private func openWebSocket(secure: Bool) {
-        disconnect()
-        guard let url = Self.buildWebSocketURL(ip: device.ipAddress, secure: secure, token: token) else {
+        teardownSocket()
+        receivedMessage = false
+        guard let url = Self.buildWebSocketURL(
+            ip: device.ipAddress, secure: secure, token: token, port: secure ? ports.secure : ports.insecure
+        ) else {
             state = .failed("Endereço IP inválido.")
             return
         }
@@ -249,7 +309,8 @@ final class SamsungTVController: TVController {
             while !Task.isCancelled {
                 do {
                     let message = try await task.receive()
-                    guard let self else { return }
+                    guard let self, self.webSocketTask === task else { return }
+                    self.receivedMessage = true
                     switch message {
                     case .string(let text):
                         self.handleIncomingText(text)
@@ -261,14 +322,17 @@ final class SamsungTVController: TVController {
                         break
                     }
                 } catch {
-                    guard let self, !Task.isCancelled else { return }
+                    guard let self, !Task.isCancelled, self.webSocketTask === task else { return }
                     if LocalNetworkTLSDelegate.consumeRejection(for: self.device.ipAddress) {
-                        self.state = .failed("O certificado desta TV mudou. Por segurança a conexão foi bloqueada.")
-                    } else if secure && !self.didFallbackToInsecure && !self.state.isConnected {
+                        self.connectionLost("O certificado desta TV mudou. Por segurança a conexão foi bloqueada.")
+                    } else if secure, !self.didFallbackToInsecure, LocalNetworkTLSDelegate.allowsInsecureFallback(
+                        storedPin: LocalNetworkTLSDelegate.storedPin(for: self.device.ipAddress),
+                        receivedMessage: self.receivedMessage
+                    ) {
                         self.didFallbackToInsecure = true
                         self.openWebSocket(secure: false)
                     } else {
-                        self.state = .failed("Não foi possível conectar à TV Samsung.")
+                        self.connectionLost("Não foi possível conectar à TV Samsung.")
                     }
                     return
                 }
@@ -311,20 +375,24 @@ final class SamsungTVController: TVController {
                 self.token = newToken
                 onTokenReceived?(newToken)
             }
+            tlsDelegate.commitPin(for: device.ipAddress)
             state = .connected
             didRepairAfterUnauthorized = false
-            flushPendingKeys()
+            pending.drain().forEach { $0() }
+            finishWaking()
             requestInstalledApps()
         case "ms.channel.unauthorized":
             // Token revoked or permission denied on the TV: clear it and ask for a fresh pairing once.
             self.token = nil
             onTokenInvalidated?()
+            teardownSocket()
             if !didRepairAfterUnauthorized {
                 didRepairAfterUnauthorized = true
                 let secure = !didFallbackToInsecure
+                state = .pairing("A TV Samsung pediu uma nova autorização. Olhe para a tela e clique em Permitir.")
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 400_000_000)
-                    guard let self else { return }
+                    guard let self, self.webSocketTask == nil, self.token == nil else { return }
                     self.openWebSocket(secure: secure)
                     self.state = .pairing("A TV Samsung pediu uma nova autorização. Olhe para a tela e clique em Permitir.")
                 }
@@ -332,51 +400,80 @@ final class SamsungTVController: TVController {
                 state = .failed("Acesso recusado na TV Samsung. Aceite o pedido na tela da TV e toque em Tentar.")
             }
         case "ms.channel.timeOut":
+            teardownSocket()
             state = .failed("Tempo esgotado aguardando permissão na TV Samsung.")
         default:
             break
         }
     }
 
-    private func flushPendingKeys() {
-        guard !pendingKeyQueue.isEmpty else { return }
-        let keys = pendingKeyQueue
-        pendingKeyQueue.removeAll()
-        for key in keys {
-            sendKey(key)
-        }
-    }
-
     // MARK: - Commands
 
     func sendKey(_ key: RemoteKey) {
-        if key == .power && !state.isConnected, let mac = device.macAddress, !mac.isEmpty {
-            _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: device.ipAddress)
-        }
-
-        if !state.isConnected {
-            pendingKeyQueue.append(key)
-            if case .disconnected = state { connect() }
-            else if case .failed = state { connect() }
+        if key == .power && !state.isConnected {
+            pressPowerWhileOffline()
             return
         }
+        whenConnected { [weak self] in self?.sendConnectedKey(key) }
+    }
 
-        let code = Self.samsungKeyCode(for: key)
-        sendJSON(Self.makeKeyPayload(key: code))
+    private func sendConnectedKey(_ key: RemoteKey) {
+        if Self.leavesTextField(key) { fieldText = "" }
+        sendJSON(Self.makeKeyPayload(key: Self.samsungKeyCode(for: key)))
+    }
+
+    private static func leavesTextField(_ key: RemoteKey) -> Bool {
+        switch key {
+        case .power, .up, .down, .left, .right, .enter, .back, .home, .source, .menu, .exit: return true
+        default: return false
+        }
+    }
+
+    /// KEY_POWER is a toggle, so check the TV before using it: if it is off, wake it instead.
+    private func pressPowerWhileOffline() {
+        if case .pairing = state { return }
+        guard wakeTask == nil, !isProbingPower else { return }
+        isProbingPower = true
+        Task { [weak self] in
+            guard let self else { return }
+            let power = await self.probePower(self.device.ipAddress)
+            self.isProbingPower = false
+            guard self.wakeTask == nil else { return }
+            if power == .on {
+                self.whenConnected { [weak self] in self?.sendConnectedKey(.power) }
+            } else if !self.state.isConnected {
+                self.startWaking(mac: self.device.macAddress)
+            }
+        }
+    }
+
+    /// Some models accept the connection with the screen still off; only then is KEY_POWER needed.
+    private func finishWaking() {
+        guard wokeByUser else { return }
+        wokeByUser = false
+        Task { [weak self] in
+            guard let self, await self.probePower(self.device.ipAddress) == .standby, self.state.isConnected else { return }
+            self.sendConnectedKey(.power)
+        }
     }
 
     func sendText(_ text: String) {
         guard !text.isEmpty else { return }
-        if !state.isConnected { connect() }
-        sendJSON(Self.makeTextInputPayload(text: text))
+        whenConnected { [weak self] in
+            self?.fieldText = text
+            self?.sendJSON(Self.makeTextInputPayload(text: text))
+        }
     }
 
     func sendEnter() {
         sendKey(.enter)
     }
 
-    func sendBackspace() {
-        sendKey(.back)
+    func sendBackspace() -> Bool {
+        guard state.isConnected, !fieldText.isEmpty else { return false }
+        fieldText.removeLast()
+        sendJSON(Self.makeTextInputPayload(text: fieldText))
+        return true
     }
 
     func launchApp(_ app: StreamingApp) {
@@ -434,9 +531,65 @@ final class SamsungTVController: TVController {
         task.send(.string(text)) { error in
             if error != nil {
                 Task { @MainActor in
+                    guard self.webSocketTask === task, self.state.isConnected else { return }
                     self.state = .disconnected
                 }
             }
         }
+    }
+
+    /// Keeps trying to connect while the TV boots, without ever replaying the power key.
+    private func startWaking(mac: String?) {
+        wakeTask?.cancel()
+        wokeByUser = true
+        // A live attempt can finish; anything else is a dead socket that would block the retries.
+        if state != .connecting { teardownSocket() }
+        state = .connecting
+        let hasMAC = !(mac ?? "").isEmpty
+        wakeTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(min(self?.timing.wakeTimeout ?? 0, hasMAC ? .infinity : 10))
+            while !Task.isCancelled, Date() < deadline {
+                guard let self else { return }
+                if self.state.isConnected { self.wakeTask = nil; return }
+                if case .pairing = self.state, self.webSocketTask != nil { self.wakeTask = nil; return }
+                if let mac, !mac.isEmpty { self.sendWakePacket(mac, self.device.ipAddress) }
+                if self.webSocketTask == nil {
+                    self.didFallbackToInsecure = false
+                    self.openWebSocket(secure: true)
+                }
+                try? await Task.sleep(nanoseconds: UInt64(self.timing.wakeInterval * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.wakeTask = nil
+            if !self.state.isConnected {
+                self.teardownSocket()
+                self.wokeByUser = false
+                self.state = .failed(hasMAC
+                    ? "A TV não respondeu ao sinal para ligar. Verifique o endereço MAC e a opção de ligar pela rede na TV."
+                    : "A TV não respondeu. Para ligá-la pelo app, informe o endereço MAC dela.")
+            }
+        }
+    }
+
+    /// Runs now if connected; otherwise reconnects if needed and runs once the TV lets us in.
+    /// While the TV shows its permission prompt the press is ignored, so the prompt stays open.
+    private func whenConnected(_ action: @escaping () -> Void) {
+        switch state {
+        case .connected:
+            action()
+        case .connecting:
+            pending.enqueue(action)
+        case .pairing:
+            break
+        case .disconnected, .failed:
+            pending.enqueue(action)
+            connect()
+        }
+    }
+
+    /// Closes the current attempt. While waking the TV the retry loop keeps going.
+    private func connectionLost(_ message: String) {
+        teardownSocket()
+        state = wakeTask == nil ? .failed(message) : .connecting
     }
 }

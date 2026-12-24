@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// Stores cloud Personal Access Tokens in the iOS Keychain (never in UserDefaults).
+/// Stores cloud Personal Access Tokens and TV pairing credentials in the iOS Keychain (never in UserDefaults).
 enum KeychainStore {
     enum Account: String {
         case smartThingsPAT = "smartthings.pat"
@@ -12,13 +12,29 @@ enum KeychainStore {
 
     @discardableResult
     static func save(_ value: String, for account: Account) -> Bool {
+        save(value, service: service, account: account.rawValue)
+    }
+
+    static func read(_ account: Account) -> String? {
+        read(service: service, account: account.rawValue)
+    }
+
+    @discardableResult
+    static func delete(_ account: Account) -> Bool {
+        delete(service: service, account: account.rawValue)
+    }
+
+    // MARK: - Generic items
+
+    @discardableResult
+    static func save(_ value: String, service: String, account: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return delete(account) }
+        guard !trimmed.isEmpty else { return delete(service: service, account: account) }
         let data = Data(trimmed.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account.rawValue
+            kSecAttrAccount as String: account
         ]
         let update: [String: Any] = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
@@ -32,11 +48,11 @@ enum KeychainStore {
         return false
     }
 
-    static func read(_ account: Account) -> String? {
+    static func read(service: String, account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account.rawValue,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
@@ -49,11 +65,11 @@ enum KeychainStore {
     }
 
     @discardableResult
-    static func delete(_ account: Account) -> Bool {
+    static func delete(service: String, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account.rawValue
+            kSecAttrAccount as String: account
         ]
         let status = SecItemDelete(query as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound

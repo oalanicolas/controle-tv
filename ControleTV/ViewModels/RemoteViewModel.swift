@@ -46,6 +46,7 @@ final class RemoteViewModel: ObservableObject {
 
     private var controller: TVController?
     private var toastTask: Task<Void, Never>?
+    private var isInBackground = false
 
     var activeTV: TVDevice? {
         store.selectedTV
@@ -115,6 +116,8 @@ final class RemoteViewModel: ObservableObject {
     func retrustCertificate() {
         if let host = certificateAlertHost {
             LocalNetworkTLSDelegate.resetPin(for: host)
+            // A different certificate may be a different device: pair again instead of handing it the old key.
+            for tv in store.savedTVs where tv.ipAddress == host { store.clearToken(for: tv.id) }
         }
         certificateAlertHost = nil
         reconnect()
@@ -182,6 +185,9 @@ final class RemoteViewModel: ObservableObject {
         newController.onTokenReceived = { [weak self] token in
             self?.store.updateToken(for: device.id, token: token)
         }
+        newController.onMACReceived = { [weak self] mac in
+            self?.store.fillMACAddress(for: device.id, mac: mac)
+        }
         newController.onVolumeUpdate = { [weak self] vol, muted in
             if let vol { self?.volumeLevel = vol }
             if let muted { self?.isMuted = muted }
@@ -194,6 +200,31 @@ final class RemoteViewModel: ObservableObject {
         newController.connect()
         refreshTransport()
 
+        scheduleCloudFallback(for: device)
+    }
+
+    /// iOS drops the sockets of a suspended app, so close them cleanly and reconnect on return.
+    func appDidEnterBackground() {
+        guard !isDemoMode, !isInBackground else { return }
+        isInBackground = true
+        controller?.disconnect()
+    }
+
+    func appDidBecomeActive() {
+        guard isInBackground else { return }
+        isInBackground = false
+        guard let tv = activeTV, let controller else {
+            refreshTransport()
+            return
+        }
+        if transportPreference != .cloud {
+            controller.connect()
+            scheduleCloudFallback(for: tv)
+        }
+        refreshTransport()
+    }
+
+    private func scheduleCloudFallback(for device: TVDevice) {
         // If local Wi-Fi does not connect within ~1.5 s and cloud is available, switch to cloud.
         if cloudAvailable(for: device) {
             Task { @MainActor [weak self] in
@@ -225,7 +256,7 @@ final class RemoteViewModel: ObservableObject {
             connectionState = .disconnected
             return
         }
-        if isDemoMode { return }
+        if isDemoMode || isInBackground { return }
         let decision = HybridRouting.decide(
             preference: transportPreference,
             hasLocal: tv.hasLocalAddress,
@@ -392,6 +423,7 @@ final class RemoteViewModel: ObservableObject {
     func deleteTV(_ device: TVDevice) {
         let wasActive = activeTV?.id == device.id
         store.delete(id: device.id)
+        if device.hasLocalAddress { LocalNetworkTLSDelegate.resetPin(for: device.ipAddress) }
         if wasActive {
             controller?.disconnect()
             controller = nil
@@ -441,11 +473,8 @@ final class RemoteViewModel: ObservableObject {
             return
         }
 
-        // Power on while locally offline: Wake-on-LAN + cloud power on when configured.
+        // Locally offline: use the cloud when configured; otherwise the controller sends Wake-on-LAN.
         if key == .power, !localState.isConnected {
-            if let mac = tv.macAddress, !mac.isEmpty {
-                _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: tv.hasLocalAddress ? tv.ipAddress : nil)
-            }
             if cloudAvailable(for: tv) {
                 cloudPowerOn = false
                 sendCloudKey(.power)
@@ -505,7 +534,9 @@ final class RemoteViewModel: ObservableObject {
     func sendTextBackspace() {
         Haptics.light()
         if isDemoMode { return }
-        controller?.sendBackspace()
+        if controller?.sendBackspace() == false {
+            showToast("Só dá para apagar o texto que acabou de ser enviado")
+        }
     }
 
     func launchApp(_ app: StreamingApp) {

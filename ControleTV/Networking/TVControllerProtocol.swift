@@ -8,13 +8,15 @@ protocol TVController: AnyObject {
     var onInputsUpdate: (([TVInputSource]) -> Void)? { get set }
     var onAppsUpdate: (([TVInstalledApp]) -> Void)? { get set }
     var onTokenInvalidated: (() -> Void)? { get set }
+    var onMACReceived: ((String) -> Void)? { get set }
 
     func connect()
     func disconnect()
     func sendKey(_ key: RemoteKey)
     func sendText(_ text: String)
     func sendEnter()
-    func sendBackspace()
+    /// Returns false when there is nothing this app can erase.
+    @discardableResult func sendBackspace() -> Bool
     func launchApp(_ app: StreamingApp)
     func switchInput(_ input: TVInputSource)
     func moveCursor(dx: Int, dy: Int)
@@ -23,6 +25,10 @@ protocol TVController: AnyObject {
 }
 
 extension TVController {
+    var onMACReceived: ((String) -> Void)? {
+        get { nil }
+        set { }
+    }
     var onAppsUpdate: (([TVInstalledApp]) -> Void)? {
         get { nil }
         set { }
@@ -31,6 +37,17 @@ extension TVController {
         get { nil }
         set { }
     }
+}
+
+struct TVPorts {
+    let secure: Int
+    let insecure: Int
+}
+
+/// How long to keep reconnecting after sending the Wake-on-LAN packet.
+struct TVWakeTiming {
+    var wakeTimeout: TimeInterval = 45
+    var wakeInterval: TimeInterval = 3
 }
 
 /// An app installed on the TV (reported by the TV itself).

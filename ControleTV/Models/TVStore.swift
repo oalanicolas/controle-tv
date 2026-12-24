@@ -9,8 +9,13 @@ final class TVStore: ObservableObject {
     private let savedTVsKey = "com.alanicolas.controletv.savedTVs.v1"
     private let selectedTVKey = "com.alanicolas.controletv.selectedTVId.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    private let tokens: TVTokenStore
+    /// TVs whose v1.1 token could not be moved to the Keychain yet; retried on the next launch.
+    private var unmigratedTokenIds = Set<UUID>()
+
+    init(defaults: UserDefaults = .standard, tokens: TVTokenStore = KeychainTVTokenStore()) {
         self.defaults = defaults
+        self.tokens = tokens
         load()
     }
 
@@ -44,6 +49,7 @@ final class TVStore: ObservableObject {
             }
             if let token = device.authToken, !token.isEmpty {
                 existing.authToken = token
+                saveToken(token, for: existing.id)
             }
             if let last = device.lastConnected {
                 existing.lastConnected = last
@@ -54,6 +60,9 @@ final class TVStore: ObservableObject {
             }
         } else {
             savedTVs.append(device)
+            if let token = device.authToken, !token.isEmpty {
+                saveToken(token, for: device.id)
+            }
             if select || selectedTVId == nil {
                 selectedTVId = device.id
             }
@@ -64,6 +73,7 @@ final class TVStore: ObservableObject {
     func updateToken(for deviceId: UUID, token: String) {
         guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }) else { return }
         savedTVs[idx].authToken = token
+        saveToken(token, for: deviceId)
         savedTVs[idx].lastConnected = Date()
         persist()
     }
@@ -71,7 +81,25 @@ final class TVStore: ObservableObject {
     func clearToken(for deviceId: UUID) {
         guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }) else { return }
         savedTVs[idx].authToken = nil
+        removeToken(for: deviceId)
         persist()
+    }
+
+    /// Fills in the MAC address reported by the TV, without replacing one typed by the user.
+    func fillMACAddress(for deviceId: UUID, mac: String) {
+        guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }),
+              (savedTVs[idx].macAddress ?? "").isEmpty else { return }
+        savedTVs[idx].macAddress = mac
+        persist()
+    }
+
+    private func saveToken(_ token: String, for id: UUID) {
+        if tokens.save(token, for: id) { unmigratedTokenIds.remove(id) }
+    }
+
+    private func removeToken(for id: UUID) {
+        tokens.delete(for: id)
+        unmigratedTokenIds.remove(id)
     }
 
     func markDemoCloudLinked() {
@@ -102,6 +130,7 @@ final class TVStore: ObservableObject {
 
     func delete(id: UUID) {
         savedTVs.removeAll(where: { $0.id == id })
+        removeToken(for: id)
         if selectedTVId == id {
             selectedTVId = savedTVs.first?.id
         }
@@ -146,6 +175,7 @@ final class TVStore: ObservableObject {
         if let data = defaults.data(forKey: savedTVsKey),
            let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
             savedTVs = decoded
+            restoreTokens()
         }
         if let idStr = defaults.string(forKey: selectedTVKey),
            let uuid = UUID(uuidString: idStr) {
@@ -153,8 +183,29 @@ final class TVStore: ObservableObject {
         }
     }
 
+    /// Reads credentials from the Keychain, moving the ones v1.1 kept in UserDefaults.
+    private func restoreTokens() {
+        var foundLegacyToken = false
+        for idx in savedTVs.indices {
+            let id = savedTVs[idx].id
+            if let legacy = savedTVs[idx].authToken, !legacy.isEmpty {
+                foundLegacyToken = true
+                if !tokens.save(legacy, for: id) { unmigratedTokenIds.insert(id) }
+            } else {
+                savedTVs[idx].authToken = tokens.token(for: id)
+            }
+        }
+        if foundLegacyToken { persist() }
+    }
+
     func persist() {
-        if let data = try? JSONEncoder().encode(savedTVs) {
+        let sanitized = savedTVs.map { tv -> TVDevice in
+            guard !unmigratedTokenIds.contains(tv.id) else { return tv }
+            var copy = tv
+            copy.authToken = nil
+            return copy
+        }
+        if let data = try? JSONEncoder().encode(sanitized) {
             defaults.set(data, forKey: savedTVsKey)
         }
         if let selectedTVId {
@@ -201,6 +252,7 @@ extension TVStore {
         }
         let removed = Set(savedTVs.filter { !$0.hasLocalAddress && !$0.hasCloudLink }.map(\.id))
         savedTVs.removeAll { removed.contains($0.id) }
+        removed.forEach { removeToken(for: $0) }
         if let sel = selectedTVId, removed.contains(sel) { selectedTVId = savedTVs.first?.id }
         persist()
     }
