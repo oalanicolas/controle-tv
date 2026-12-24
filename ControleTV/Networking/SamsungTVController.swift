@@ -53,6 +53,10 @@ final class SamsungTVController: TVController {
     /// Text this app last put in the TV's focused field. The TV replaces the whole field on each
     /// SendInputString, so erasing means sending it again without the last character.
     private var fieldText = ""
+    var onTextInputEvent: ((TVTextInputEvent) -> Void)?
+    /// True between ms.remote.imeStart and ms.remote.imeEnd.
+    private(set) var tvTextFieldOpen = false
+    private var lastTVText: String?
 
     init(
         device: TVDevice,
@@ -278,6 +282,7 @@ final class SamsungTVController: TVController {
         wokeByUser = false
         pending.removeAll()
         fieldText = ""
+        tvTextFieldOpen = false
         tlsDelegate.discardPendingPin()
         teardownSocket()
         state = .disconnected
@@ -396,6 +401,23 @@ final class SamsungTVController: TVController {
         }
 
         switch event {
+        case "ms.remote.imeStart", "ms.remote.imeUpdate", "ms.remote.imeEnd", "ms.remote.imeDone":
+            guard var ime = TVTextInputParser.samsung(json: json) else { return }
+            switch ime.kind {
+            case .began:
+                tvTextFieldOpen = true
+                fieldText = ""
+                lastTVText = nil
+            case .updated:
+                // Our own SendInputString comes back as an update; only report real changes.
+                guard ime.text != lastTVText else { return }
+                lastTVText = ime.text
+                ime.field = .text
+            case .ended:
+                tvTextFieldOpen = false
+                lastTVText = nil
+            }
+            onTextInputEvent?(ime)
         case "ed.installedApp.get":
             let apps = Self.parseInstalledApps(from: json)
             if !apps.isEmpty { onAppsUpdate?(apps) }
@@ -501,6 +523,38 @@ final class SamsungTVController: TVController {
 
     func sendEnter() {
         sendKey(.enter)
+    }
+
+    /// Samsung replaces the whole field on every SendInputString, so the full text is sent each time.
+    func setFieldText(_ text: String) {
+        whenConnected { [weak self] in
+            guard let self else { return }
+            self.fieldText = text
+            self.sendJSON(Self.makeTextInputPayload(text: text))
+        }
+    }
+
+    /// SendInputEnd closes the TV's on-screen keyboard and confirms the text (Done/Search).
+    /// When the keyboard was not reported open, KEY_ENTER submits instead.
+    func submitText() {
+        whenConnected { [weak self] in
+            guard let self else { return }
+            if self.tvTextFieldOpen {
+                self.sendJSON(Self.makeInputEndPayload())
+            } else {
+                self.sendConnectedKey(.enter)
+            }
+            self.fieldText = ""
+        }
+    }
+
+    static func makeInputEndPayload() -> [String: Any] {
+        [
+            "method": "ms.remote.control",
+            "params": [
+                "TypeOfRemote": "SendInputEnd"
+            ]
+        ]
     }
 
     func sendBackspace() -> Bool {

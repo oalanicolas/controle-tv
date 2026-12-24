@@ -49,6 +49,14 @@ final class LGTVController: TVController {
     private var retriesLeft = 0
     /// Not every TV answers pings, so silence only means a dead connection on one that has answered before.
     private var answersPings = false
+    var onTextInputEvent: ((TVTextInputEvent) -> Void)?
+    /// Id of the registerRemoteKeyboard subscription on the current socket.
+    private var imeSubscriptionId: String?
+    /// Text this app believes is in the TV's focused field, for live typing.
+    private var fieldText = ""
+    private var fieldTextKnown = false
+    /// Serializes live edits so a deletion always reaches the TV before the insertion that follows it.
+    private var textEditChain: Task<Void, Never>?
 
     init(
         device: TVDevice,
@@ -271,6 +279,7 @@ final class LGTVController: TVController {
         pendingPointerFrames.removeAll()
         pointerRequestId = nil
         playbackRequestId = nil
+        imeSubscriptionId = nil
     }
 
     private func openMainSocket(secure: Bool) {
@@ -414,6 +423,10 @@ final class LGTVController: TVController {
                 return
             }
             if id == pointerRequestId { pointerRequestId = nil }
+            if let id, id == imeSubscriptionId {
+                handleIMEUpdate(payload)
+                return
+            }
             guard let id, let uri = pendingRequests.removeValue(forKey: id) else { return }
             if uri == "ssap://com.webos.media/getForegroundAppInfo" {
                 let players = payload?["foregroundAppInfo"] as? [[String: Any]] ?? []
@@ -421,6 +434,9 @@ final class LGTVController: TVController {
                 return
             }
             handleResponse(uri: uri, payload: payload)
+
+        case "subscribed":
+            if let id, id == imeSubscriptionId { handleIMEUpdate(payload) }
 
         case "error":
             if id == helloRequestId {
@@ -449,10 +465,42 @@ final class LGTVController: TVController {
         sendSSAP(uri: "ssap://audio/getVolume")
         sendSSAP(uri: "ssap://tv/getExternalInputList")
         requestPointerSocket()
+        subscribeRemoteKeyboard()
         if (macAddress ?? "").isEmpty {
             sendSSAP(uri: "ssap://com.webos.service.connectionmanager/getStatus")
             sendSSAP(uri: "ssap://com.webos.service.connectionmanager/getinfo")
         }
+    }
+
+    /// Tells us when a text field gets focus on the TV. Sent again on every new connection.
+    private func subscribeRemoteKeyboard() {
+        let id = nextRequestId(prefix: "ime")
+        imeSubscriptionId = id
+        fieldText = ""
+        fieldTextKnown = false
+        sendJSON([
+            "id": id,
+            "type": "subscribe",
+            "uri": "ssap://com.webos.service.ime/registerRemoteKeyboard",
+            "payload": ["subscribe": true]
+        ])
+    }
+
+    private func handleIMEUpdate(_ payload: [String: Any]?) {
+        guard let event = TVTextInputParser.lg(payload: payload) else { return }
+        if event.kind == .began {
+            if let text = event.text {
+                fieldText = text
+                fieldTextKnown = true
+            } else {
+                fieldText = ""
+                fieldTextKnown = false
+            }
+        } else {
+            fieldText = ""
+            fieldTextKnown = false
+        }
+        onTextInputEvent?(event)
     }
 
     private func requestPointerSocket() {
@@ -613,7 +661,9 @@ final class LGTVController: TVController {
     func sendText(_ text: String) {
         guard !text.isEmpty else { return }
         whenConnected { [weak self] in
-            self?.sendSSAP(uri: "ssap://com.webos.service.ime/insertText", payload: [
+            guard let self else { return }
+            self.fieldText = self.fieldTextKnown ? self.fieldText + text : text
+            self.sendSSAP(uri: "ssap://com.webos.service.ime/insertText", payload: [
                 "text": text,
                 "replace": 0
             ])
@@ -627,8 +677,54 @@ final class LGTVController: TVController {
 
     func sendBackspace() -> Bool {
         guard state.isConnected else { return true }
+        if !fieldText.isEmpty { fieldText.removeLast() }
         sendSSAP(uri: "ssap://com.webos.service.ime/deleteCharacters", payload: ["count": 1])
         return true
+    }
+
+    /// Live typing: rewrites only what changed since the last text this app put in the field.
+    /// When the field's contents are unknown, the whole text is replaced instead.
+    func setFieldText(_ text: String) {
+        whenConnected { [weak self] in
+            guard let self else { return }
+            if self.fieldTextKnown {
+                let edit = TVTextEdit.between(self.fieldText, text)
+                guard !edit.isEmpty else { return }
+                if edit.deleteCount > 0 {
+                    self.enqueueTextEdit(uri: "ssap://com.webos.service.ime/deleteCharacters", payload: ["count": edit.deleteCount])
+                }
+                if !edit.insert.isEmpty {
+                    self.enqueueTextEdit(uri: "ssap://com.webos.service.ime/insertText", payload: ["text": edit.insert, "replace": 0])
+                }
+            } else {
+                self.enqueueTextEdit(uri: "ssap://com.webos.service.ime/insertText", payload: ["text": text, "replace": 1])
+            }
+            self.fieldText = text
+            self.fieldTextKnown = true
+        }
+    }
+
+    func submitText() {
+        guard state.isConnected else { return }
+        sendSSAP(uri: "ssap://com.webos.service.ime/sendEnterKey")
+        fieldText = ""
+        fieldTextKnown = false
+    }
+
+    private func enqueueTextEdit(uri: String, payload: [String: Any]) {
+        let previous = textEditChain
+        textEditChain = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, self.state.isConnected else { return }
+            let id = self.nextRequestId()
+            self.pendingRequests[id] = uri
+            guard let socket = self.mainSocket,
+                  let data = try? JSONSerialization.data(withJSONObject: Self.makeRequestPayload(id: id, uri: uri, payload: payload)),
+                  let text = String(data: data, encoding: .utf8) else { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                socket.send(.string(text)) { _ in continuation.resume() }
+            }
+        }
     }
 
     func launchApp(_ app: StreamingApp) {

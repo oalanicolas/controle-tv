@@ -20,6 +20,12 @@ final class RemoteViewModel: ObservableObject {
     @Published var showDiscoverySheet: Bool = false
     @Published var showManualAddSheet: Bool = false
     @Published var showKeyboardSheet: Bool = false
+    /// What the keyboard sheet shows about the TV's text field.
+    @Published var keyboardContext = KeyboardContext()
+    @Published var autoOpenKeyboard: Bool = (UserDefaults.standard.object(forKey: RemoteViewModel.autoOpenKeyboardKey) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(autoOpenKeyboard, forKey: RemoteViewModel.autoOpenKeyboardKey) }
+    }
+    static let autoOpenKeyboardKey = "autoOpenKeyboard"
     @Published var showNumberPadSheet: Bool = false
     @Published var showInputPickerSheet: Bool = false
     @Published var editingTV: TVDevice?
@@ -58,6 +64,18 @@ final class RemoteViewModel: ObservableObject {
     private var controller: TVController?
     private var toastTask: Task<Void, Never>?
     private var isInBackground = false
+    /// True while the TV reports a focused text field.
+    private var tvTextFieldOpen = false
+    /// Set when Alan closes the keyboard while the TV field is still open, so updates do not reopen it.
+    private var keyboardDismissedForField = false
+    private var keyboardOpenedByTV = false
+    private var keyboardSyncTask: Task<Void, Never>?
+    private var keyboardPendingText: String?
+    /// Text the TV field holds, as far as this app knows.
+    private var keyboardMirroredText = ""
+    private var keyboardMirrorKnown = false
+    /// Texts this app recently put in the TV field, to recognise the TV echoing them back.
+    private var keyboardRecentSends: [(text: String, date: Date)] = []
 
     var activeTV: TVDevice? {
         store.selectedTV
@@ -78,6 +96,7 @@ final class RemoteViewModel: ObservableObject {
             || launchArgs.contains("--demo-lg")
             || launchArgs.contains("--demo-discovery")
             || launchArgs.contains("--demo-touchpad")
+            || launchArgs.contains("--demo-keyboard")
             || demoCloud
             || demoCloudRemote
         self.isDemoMode = demoUI
@@ -111,6 +130,10 @@ final class RemoteViewModel: ObservableObject {
             }
             if launchArgs.contains("--demo-discovery") {
                 showDiscoverySheet = true
+            }
+            if launchArgs.contains("--demo-keyboard") {
+                keyboardContext = KeyboardContext(field: .search, initialText: "", tvName: store.selectedTV?.name ?? "TV", openedByTV: true)
+                showKeyboardSheet = true
             }
             if demoWidgetPreview { showWidgetPreview = true }
         } else if let tv = store.selectedTV {
@@ -211,6 +234,7 @@ final class RemoteViewModel: ObservableObject {
         volumeLevel = nil
         isMuted = false
         externalInputs = []
+        resetKeyboardTracking()
 
         localState = .disconnected
         installedApps = []
@@ -245,6 +269,7 @@ final class RemoteViewModel: ObservableObject {
         newController.onStateChange = { [weak self] newState in
             guard let self else { return }
             self.localState = newState
+            if !newState.isConnected { self.tvTextFieldDidDisconnect() }
             if case .connected = newState {
                 self.store.markConnected(for: device.id)
                 self.learnSamsungIdentity(device)
@@ -280,6 +305,9 @@ final class RemoteViewModel: ObservableObject {
         newController.onInputsUpdate = { [weak self] inputs in
             self?.externalInputs = inputs
         }
+        newController.onTextInputEvent = { [weak self] event in
+            self?.handleTextInputEvent(event)
+        }
 
         self.controller = newController
         newController.connect()
@@ -292,6 +320,7 @@ final class RemoteViewModel: ObservableObject {
     func appDidEnterBackground() {
         guard !isDemoMode, !isInBackground else { return }
         isInBackground = true
+        resetKeyboardTracking()
         locateTask?.cancel()
         controller?.disconnect()
     }
@@ -612,6 +641,189 @@ final class RemoteViewModel: ObservableObject {
                 showToast("Não consegui abrir \(name)")
             }
         }
+    }
+
+    // MARK: - iPhone keyboard for the TV's text fields
+
+    /// The remote screen is the one in front: no other sheet covers it and the app is active.
+    private var remoteScreenIsInFront: Bool {
+        !isInBackground
+            && !showDiscoverySheet
+            && !showWidgetPreview
+            && !showNumberPadSheet
+            && !showTransportSheet
+            && !showInputPickerSheet
+            && !showCloudAccountsSheet
+            && editingTV == nil
+            && certificateAlertHost == nil
+    }
+
+    /// The TV forgets its text field when the connection drops, and no "closed" message arrives.
+    func tvTextFieldDidDisconnect() {
+        guard tvTextFieldOpen || (showKeyboardSheet && keyboardOpenedByTV) else { return }
+        resetKeyboardTracking()
+    }
+
+    private func resetKeyboardTracking() {
+        tvTextFieldOpen = false
+        keyboardDismissedForField = false
+        keyboardSyncTask?.cancel()
+        keyboardPendingText = nil
+        keyboardMirroredText = ""
+        keyboardMirrorKnown = false
+        if showKeyboardSheet, keyboardOpenedByTV { showKeyboardSheet = false }
+    }
+
+    func handleTextInputEvent(_ event: TVTextInputEvent) {
+        switch event.kind {
+        case .began:
+            let newField = !tvTextFieldOpen
+            tvTextFieldOpen = true
+            if newField { keyboardDismissedForField = false }
+            if showKeyboardSheet {
+                if newField || event.field != keyboardContext.field || event.text != nil {
+                    updateKeyboardContext(field: event.field, text: event.text, openedByTV: keyboardOpenedByTV || newField)
+                }
+                return
+            }
+            guard autoOpenKeyboard, !keyboardDismissedForField, remoteScreenIsInFront, !usesCloud else { return }
+            keyboardOpenedByTV = true
+            updateKeyboardContext(field: event.field, text: event.text, openedByTV: true)
+            showKeyboardSheet = true
+        case .updated:
+            guard let text = event.text else { return }
+            // Ignore the echo of what we just typed; adopt anything else (TV keyboard, remote).
+            if keyboardMirrorKnown, text == keyboardMirroredText { return }
+            if text == keyboardPendingText { return }
+            let cutoff = Date().addingTimeInterval(-3)
+            keyboardRecentSends.removeAll { $0.date < cutoff }
+            if keyboardRecentSends.contains(where: { $0.text == text }) { return }
+            keyboardMirroredText = text
+            keyboardMirrorKnown = true
+            if showKeyboardSheet {
+                keyboardContext.initialText = text
+                keyboardContext.syncID += 1
+            }
+        case .ended:
+            tvTextFieldOpen = false
+            keyboardDismissedForField = false
+            keyboardMirroredText = ""
+            keyboardMirrorKnown = false
+            if showKeyboardSheet, keyboardOpenedByTV {
+                keyboardSyncTask?.cancel()
+                keyboardPendingText = nil
+                showKeyboardSheet = false
+            }
+        }
+    }
+
+    private func updateKeyboardContext(field: TVTextFieldKind, text: String?, openedByTV: Bool) {
+        var context = keyboardContext
+        context.field = field
+        context.tvName = activeTV?.name ?? "sua TV"
+        context.openedByTV = openedByTV
+        if let text {
+            context.initialText = text
+            keyboardMirroredText = text
+            keyboardMirrorKnown = true
+        } else if !showKeyboardSheet {
+            context.initialText = ""
+            keyboardMirroredText = ""
+            // Unknown until the TV tells us; the first live edit then replaces the whole field on LG.
+            keyboardMirrorKnown = false
+        }
+        context.syncID += 1
+        keyboardContext = context
+    }
+
+    /// Manual keyboard button in the remote header.
+    func openKeyboardSheet() {
+        keyboardOpenedByTV = false
+        keyboardDismissedForField = false
+        var context = KeyboardContext()
+        context.tvName = activeTV?.name ?? "sua TV"
+        context.field = tvTextFieldOpen ? keyboardContext.field : .search
+        if tvTextFieldOpen, keyboardMirrorKnown { context.initialText = keyboardMirroredText }
+        keyboardContext = context
+        showKeyboardSheet = true
+    }
+
+    func closeKeyboardSheet() {
+        showKeyboardSheet = false
+    }
+
+    /// Called when the sheet goes away, by the close button, a swipe or the TV.
+    func keyboardSheetDidClose() {
+        flushKeyboardText()
+        if tvTextFieldOpen { keyboardDismissedForField = true }
+        keyboardOpenedByTV = false
+    }
+
+    /// Live typing: sends the text to the TV shortly after he stops changing it.
+    func keyboardTextChanged(_ text: String) {
+        guard text != keyboardPendingText else { return }
+        if keyboardMirrorKnown, text == keyboardMirroredText, keyboardPendingText == nil { return }
+        keyboardPendingText = text
+        keyboardSyncTask?.cancel()
+        keyboardSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushKeyboardText()
+        }
+    }
+
+    private func flushKeyboardText() {
+        keyboardSyncTask?.cancel()
+        keyboardSyncTask = nil
+        guard let text = keyboardPendingText else { return }
+        keyboardPendingText = nil
+        mirrorToTV(text)
+    }
+
+    private func mirrorToTV(_ text: String) {
+        if isDemoMode { return }
+        if usesCloud { return }
+        if keyboardMirrorKnown {
+            if text == keyboardMirroredText { return }
+            controller?.setFieldText(text)
+        } else if activeTV?.brand == .lg {
+            controller?.setFieldText(text)
+        } else if !text.isEmpty || !keyboardMirroredText.isEmpty {
+            // Samsung replaces the whole field, so an empty text clears what we sent before.
+            controller?.setFieldText(text)
+        }
+        keyboardMirroredText = text
+        keyboardMirrorKnown = true
+        keyboardRecentSends.append((text, Date()))
+        if keyboardRecentSends.count > 12 { keyboardRecentSends.removeFirst() }
+    }
+
+    /// Return key or "Enviar": sends what is typed, confirms it on the TV and closes the sheet.
+    func submitKeyboardText(_ text: String) {
+        Haptics.medium()
+        keyboardSyncTask?.cancel()
+        keyboardPendingText = nil
+        if isDemoMode {
+            showToast("Enviado para a TV")
+            showKeyboardSheet = false
+            return
+        }
+        if usesCloud {
+            showToast("Esse comando precisa do Wi-Fi local")
+            return
+        }
+        if !(keyboardMirrorKnown && text == keyboardMirroredText) {
+            controller?.setFieldText(text)
+        }
+        keyboardMirroredText = ""
+        keyboardMirrorKnown = false
+        // Let the last text reach the TV before the Enter.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            self?.controller?.submitText()
+        }
+        tvTextFieldOpen = false
+        showKeyboardSheet = false
     }
 
     func sendText(_ text: String) {

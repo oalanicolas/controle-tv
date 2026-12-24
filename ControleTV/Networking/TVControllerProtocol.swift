@@ -12,6 +12,8 @@ protocol TVController: AnyObject {
     var onNetworkIdReceived: ((String) -> Void)? { get set }
     /// A command could not be sent because the connection died; it is retried after reconnecting.
     var onCommandSendFailed: (() -> Void)? { get set }
+    /// The TV opened, changed or closed a text field.
+    var onTextInputEvent: ((TVTextInputEvent) -> Void)? { get set }
 
     func connect()
     func disconnect()
@@ -20,6 +22,10 @@ protocol TVController: AnyObject {
     func sendEnter()
     /// Returns false when there is nothing this app can erase.
     @discardableResult func sendBackspace() -> Bool
+    /// Makes the TV's focused text field hold exactly this text (live typing from the iPhone).
+    func setFieldText(_ text: String)
+    /// Confirms the text typed in the TV's field (closes the TV keyboard and submits).
+    func submitText()
     func launchApp(_ app: StreamingApp)
     func switchInput(_ input: TVInputSource)
     func moveCursor(dx: Int, dy: Int)
@@ -30,6 +36,12 @@ protocol TVController: AnyObject {
 }
 
 extension TVController {
+    var onTextInputEvent: ((TVTextInputEvent) -> Void)? {
+        get { nil }
+        set { }
+    }
+    func setFieldText(_ text: String) { sendText(text) }
+    func submitText() { sendEnter() }
     var onCommandSendFailed: (() -> Void)? {
         get { nil }
         set { }

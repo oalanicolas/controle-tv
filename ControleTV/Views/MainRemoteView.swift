@@ -118,12 +118,7 @@ struct MainRemoteView: View {
             )
         }
         .sheet(isPresented: $viewModel.showKeyboardSheet) {
-            KeyboardSheet(
-                tvName: viewModel.activeTV?.name ?? "sua TV",
-                onSendText: { viewModel.sendText($0) },
-                onEnter: { viewModel.sendTextEnter() },
-                onBackspace: { viewModel.sendTextBackspace() }
-            )
+            KeyboardSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.showNumberPadSheet) {
             NumberPadSheet { viewModel.press($0) }
@@ -236,7 +231,7 @@ struct MainRemoteView: View {
 
                     Button {
                         Haptics.light()
-                        viewModel.showKeyboardSheet = true
+                        viewModel.openKeyboardSheet()
                     } label: {
                         Image(systemName: "keyboard")
                             .font(.system(size: 15, weight: .medium))
