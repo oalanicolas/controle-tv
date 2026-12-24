@@ -7,6 +7,7 @@ Controle remoto universal nativo para iPhone, feito em SwiftUI, para TVs **Samsu
 - Descoberta automática das TVs na rede Wi-Fi: varredura unicast da sub-rede /24 e Bonjour, sem precisar de entitlement de multicast.
 - Adição manual por IP, com endereço MAC opcional para ligar a TV por Wake-on-LAN.
 - Direcional (D-Pad), touchpad, volume, canal, mídia, entrada, teclado, teclado numérico e atalhos para apps de streaming.
+- Widgets, Tela Bloqueada e Central de Controle enviam comandos sem abrir o app; reconexão automática quando a TV cai da rede (v1.6.1).
 - Controle híbrido local + nuvem (v1.1): quando o iPhone está no 5G ou em outra rede, os comandos passam pela nuvem, se a conta estiver conectada.
 
 ## Protocolos

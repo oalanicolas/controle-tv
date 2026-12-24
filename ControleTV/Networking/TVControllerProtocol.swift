@@ -10,6 +10,8 @@ protocol TVController: AnyObject {
     var onTokenInvalidated: (() -> Void)? { get set }
     var onMACReceived: ((String) -> Void)? { get set }
     var onNetworkIdReceived: ((String) -> Void)? { get set }
+    /// A command could not be sent because the connection died; it is retried after reconnecting.
+    var onCommandSendFailed: (() -> Void)? { get set }
 
     func connect()
     func disconnect()
@@ -23,9 +25,15 @@ protocol TVController: AnyObject {
     func moveCursor(dx: Int, dy: Int)
     func clickCursor()
     func scrollCursor(dx: Int, dy: Int)
+    /// Checks a connection that may have died unnoticed and reconnects if so.
+    func verifyConnection()
 }
 
 extension TVController {
+    var onCommandSendFailed: (() -> Void)? {
+        get { nil }
+        set { }
+    }
     var onNetworkIdReceived: ((String) -> Void)? {
         get { nil }
         set { }
@@ -53,6 +61,11 @@ struct TVPorts {
 struct TVWakeTiming {
     var wakeTimeout: TimeInterval = 45
     var wakeInterval: TimeInterval = 3
+    /// Automatic attempts after an unexpected drop or a failed connection, before asking the user.
+    var retries = 2
+    var retryDelay: TimeInterval = 1
+    var pingInterval: TimeInterval = WebSocketKeepAlive.interval
+    var pongTimeout: TimeInterval = WebSocketKeepAlive.pongTimeout
 }
 
 /// An app installed on the TV (reported by the TV itself).

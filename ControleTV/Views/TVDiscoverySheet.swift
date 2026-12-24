@@ -26,6 +26,10 @@ struct TVDiscoverySheet: View {
 
                     cloudCard
 
+                    lockScreenCard
+
+                    hardwareVolumeCard
+
                     // Saved TVs
                     if !store.savedTVs.isEmpty {
                         sectionHeader(title: "Minhas TVs")
@@ -167,6 +171,76 @@ struct TVDiscoverySheet: View {
                         .stroke(RemoteTheme.subtleRim, lineWidth: 1)
                 )
         )
+    }
+
+    private var hardwareVolumeCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(RemoteTheme.inkPrimary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Volume pelos botões laterais")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(RemoteTheme.inkPrimary)
+                Text("Com o controle aberto, os botões do iPhone mudam o volume da TV")
+                    .font(.system(size: 12))
+                    .foregroundStyle(RemoteTheme.inkSecondary)
+            }
+            Spacer()
+            Toggle("", isOn: $viewModel.hardwareVolumeButtonsEnabled)
+                .labelsHidden()
+                .tint(Color(red: 0.22, green: 0.84, blue: 0.48))
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(RemoteTheme.surface)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
+        )
+    }
+
+    private var lockScreenCard: some View {
+        Button {
+            viewModel.toggleLockScreenControl()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(viewModel.isLockScreenActivityActive ? 0.16 : 0.08))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: viewModel.isLockScreenActivityActive ? "lock.fill" : "lock.open")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(RemoteTheme.inkPrimary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Controle na Tela Bloqueada")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(RemoteTheme.inkPrimary)
+                    Text(viewModel.isLockScreenActivityActive ? "Ativo na Tela Bloqueada e Ilha Dinâmica" : "Fixar controle rápido sem desbloquear o iPhone")
+                        .font(.system(size: 12))
+                        .foregroundStyle(RemoteTheme.inkSecondary)
+                }
+                Spacer()
+                Text(viewModel.isLockScreenActivityActive ? "Ativo" : "Fixar")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(viewModel.isLockScreenActivityActive ? Color.black : RemoteTheme.inkPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(viewModel.isLockScreenActivityActive ? Color.white.opacity(0.92) : Color.white.opacity(0.10)))
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(RemoteTheme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var cloudCard: some View {

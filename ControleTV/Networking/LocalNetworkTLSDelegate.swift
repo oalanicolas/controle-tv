@@ -68,23 +68,35 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         SHA256.hash(data: certificateData).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func storedPin(for key: String, defaults: UserDefaults = .standard) -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return (defaults.dictionary(forKey: pinsKey) as? [String: String])?[key]
+    /// `nil` is the store shared with the widgets: the Keychain copy when available, else this process's own.
+    private static func loadPins(_ defaults: UserDefaults?) -> [String: String] {
+        func pins(_ source: UserDefaults) -> [String: String]? { source.dictionary(forKey: pinsKey) as? [String: String] }
+        if let defaults { return pins(defaults) ?? [:] }
+        return AppGroup.loadSharedPins() ?? pins(AppGroup.defaults) ?? pins(.standard) ?? [:]
     }
 
-    static func storePin(_ fingerprint: String, for key: String, defaults: UserDefaults = .standard) {
+    private static func savePins(_ pins: [String: String], _ defaults: UserDefaults?) {
+        (defaults ?? AppGroup.defaults).set(pins, forKey: pinsKey)
+        if defaults == nil { AppGroup.saveSharedPins(pins) }
+    }
+
+    static func storedPin(for key: String, defaults: UserDefaults? = nil) -> String? {
         lock.lock(); defer { lock.unlock() }
-        var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
+        return loadPins(defaults)[key]
+    }
+
+    static func storePin(_ fingerprint: String, for key: String, defaults: UserDefaults? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        var pins = loadPins(defaults)
         pins[key] = fingerprint
-        defaults.set(pins, forKey: pinsKey)
+        savePins(pins, defaults)
     }
 
-    static func resetPin(for key: String, defaults: UserDefaults = .standard) {
+    static func resetPin(for key: String, defaults: UserDefaults? = nil) {
         lock.lock(); defer { lock.unlock() }
-        var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
+        var pins = loadPins(defaults)
         pins.removeValue(forKey: key)
-        defaults.set(pins, forKey: pinsKey)
+        savePins(pins, defaults)
     }
 
     /// Plain ws:// is only for older TVs that never completed a TLS session. Once a certificate is pinned,
@@ -94,16 +106,16 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
     }
 
     /// Up to v1.1 pins were stored by IP address. Moves them to the TV saved with that address.
-    static func migrateHostPins(to tvs: [(key: String, host: String)], defaults: UserDefaults = .standard) {
+    static func migrateHostPins(to tvs: [(key: String, host: String)], defaults: UserDefaults? = nil) {
         lock.lock(); defer { lock.unlock() }
-        guard var pins = defaults.dictionary(forKey: pinsKey) as? [String: String] else { return }
+        var pins = loadPins(defaults)
         let hostPins = pins.filter { isPrivateLANIPv4($0.key) }
         guard !hostPins.isEmpty else { return }
         for tv in tvs where pins[tv.key] == nil {
             if let pin = hostPins[tv.host] { pins[tv.key] = pin }
         }
         hostPins.keys.forEach { pins.removeValue(forKey: $0) }
-        defaults.set(pins, forKey: pinsKey)
+        savePins(pins, defaults)
     }
 
     /// Certificate seen on a first connection, waiting for the TV to accept the pairing.

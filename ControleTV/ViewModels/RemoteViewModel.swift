@@ -31,8 +31,14 @@ final class RemoteViewModel: ObservableObject {
     @Published var installedApps: [TVInstalledApp] = []
     @Published var cloudPowerOn: Bool?
     @Published var certificateAlertHost: String?
+    @Published var isLockScreenActivityActive: Bool = false
+    @Published var showWidgetPreview: Bool = false
+    @Published var hardwareVolumeButtonsEnabled: Bool = (UserDefaults.standard.object(forKey: HardwareVolumeInterceptor.enabledKey) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(hardwareVolumeButtonsEnabled, forKey: HardwareVolumeInterceptor.enabledKey) }
+    }
 
     let cloud: CloudAccounts
+    let liveActivity = LiveActivityManager()
     let demoCloudRemote: Bool
     private var localState: TVConnectionState = .disconnected
     private var localConnectStartedAt: Date?
@@ -66,7 +72,10 @@ final class RemoteViewModel: ObservableObject {
         self.discovery = discovery
         let demoCloud = launchArgs.contains("--demo-cloud")
         let demoCloudRemote = launchArgs.contains("--demo-cloud-remote")
+        let demoWidgetPreview = launchArgs.contains("--demo-widget-preview")
         let demoUI = launchArgs.contains("--demo-ui")
+            || demoWidgetPreview
+            || launchArgs.contains("--demo-lg")
             || launchArgs.contains("--demo-discovery")
             || launchArgs.contains("--demo-touchpad")
             || demoCloud
@@ -77,9 +86,10 @@ final class RemoteViewModel: ObservableObject {
 
         if demoUI {
             store.loadDemoDevices()
+            if launchArgs.contains("--demo-lg"), let lg = store.savedTVs.first(where: { $0.brand == .lg }) { store.select(lg) }
             connectionState = .connected
             activeTransport = .localWiFi
-            volumeLevel = 28
+            volumeLevel = store.selectedTV?.brand == .lg ? 32 : 28
             if demoCloudRemote {
                 store.markDemoCloudLinked()
                 activeTransport = .cloud
@@ -102,6 +112,7 @@ final class RemoteViewModel: ObservableObject {
             if launchArgs.contains("--demo-discovery") {
                 showDiscoverySheet = true
             }
+            if demoWidgetPreview { showWidgetPreview = true }
         } else if let tv = store.selectedTV {
             connect(to: tv)
         } else {
@@ -248,9 +259,13 @@ final class RemoteViewModel: ObservableObject {
         }
         newController.onAppsUpdate = { [weak self] apps in
             self?.installedApps = apps
+            AppGroup.saveInstalledApps(apps, for: device.id)
         }
         newController.onTokenReceived = { [weak self] token in
             self?.store.updateToken(for: device.id, token: token)
+        }
+        newController.onCommandSendFailed = { [weak self] in
+            self?.showToast("Reconectando à TV...")
         }
         newController.onNetworkIdReceived = { [weak self] id in
             self?.store.fillNetworkId(for: device.id, networkId: id)
@@ -282,8 +297,18 @@ final class RemoteViewModel: ObservableObject {
     }
 
     func appDidBecomeActive() {
-        guard isInBackground else { return }
+        guard !isDemoMode else { return }
+        isLockScreenActivityActive = liveActivity.isActive
+        guard isInBackground else {
+            // Back from Control Center or a lock too short to reach the background.
+            controller?.verifyConnection()
+            return
+        }
         isInBackground = false
+        if store.adoptWidgetSelection(), let tv = activeTV {
+            connect(to: tv)
+            return
+        }
         guard let tv = activeTV, let controller else {
             refreshTransport()
             return
@@ -557,23 +582,35 @@ final class RemoteViewModel: ObservableObject {
         Haptics.medium()
         showToast("Abrindo \(app.name)...")
         if isDemoMode { return }
-        if usesCloud {
-            launchCloudApp(id: app.id, name: app.name)
-            return
-        }
-        if let samsung = controller as? SamsungTVController {
-            samsung.launchAppById(app.id)
+        guard let tv = activeTV else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            var outcome = StreamingAppLauncher.Outcome(success: false, resolvedID: nil, via: "none")
+            if tv.hasLocalAddress, !self.usesCloud {
+                outcome = tv.brand == .samsung
+                    ? await StreamingAppLauncher.launchSamsungLocal(device: tv, service: nil, candidates: [app.id], installed: self.installedApps)
+                    : await StreamingAppLauncher.launchLGLocal(device: tv, service: nil, fallbackCandidates: [app.id])
+            }
+            if !outcome.success, tv.cloudProvider == .smartThings, let cid = tv.cloudDeviceId, !cid.isEmpty {
+                outcome = await StreamingAppLauncher.launchSmartThings(cloudDeviceId: cid, candidates: [app.id])
+            }
+            self.reportLaunch(outcome, name: app.name)
         }
     }
 
-    private func launchCloudApp(id: String, name: String) {
-        guard activeTV?.cloudProvider == .smartThings else {
-            showToast("Esse comando precisa do Wi-Fi local")
-            return
-        }
-        routeCloud { [weak self] _, cid in
-            guard let self else { return }
-            try await self.cloud.withSmartThings { try await $0.send(deviceId: cid, capability: "custom.launchapp", command: "launchApp", arguments: [id]) }
+    private func reportLaunch(_ outcome: StreamingAppLauncher.Outcome, name: String) {
+        if outcome.success {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showToast(outcome.confirmed ? "\(name) aberto na TV" : "Pedido enviado: \(name)")
+        } else {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            if outcome.notInstalled {
+                showToast("\(name) não está instalado nesta TV")
+            } else if activeTV != nil, !connectionState.isConnected {
+                showToast("TV desconectada. Toque em tentar de novo.")
+            } else {
+                showToast("Não consegui abrir \(name)")
+            }
         }
     }
 
@@ -607,15 +644,28 @@ final class RemoteViewModel: ObservableObject {
         }
     }
 
-    func launchApp(_ app: StreamingApp) {
-        Haptics.medium()
-        showToast("Abrindo \(app.name)...")
-        if isDemoMode { return }
-        if usesCloud {
-            launchCloudApp(id: app.samsungAppId, name: app.name)
+    /// Opens a streaming service from the logo grid using the shared robust launch pipeline.
+    func launchStreaming(_ app: StreamingApp) {
+        Haptics.light()
+        if isDemoMode {
+            showToast("Abrindo \(app.name)...")
             return
         }
-        controller?.launchApp(app)
+        guard let tv = activeTV else {
+            showToast("Selecione uma TV primeiro")
+            return
+        }
+        showToast("Abrindo \(app.name)...")
+        let preferCloud = usesCloud
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome = await StreamingAppLauncher.launch(service: app, on: tv, preferCloud: preferCloud)
+            self.reportLaunch(outcome, name: app.name)
+        }
+    }
+
+    func launchApp(_ app: StreamingApp) {
+        launchStreaming(app)
     }
 
     func switchInput(_ input: TVInputSource) {
@@ -654,6 +704,24 @@ final class RemoteViewModel: ObservableObject {
             return
         }
         controller?.clickCursor()
+    }
+
+    func toggleLockScreenControl() {
+        Haptics.light()
+        guard let tv = activeTV else {
+            showToast("Selecione uma TV primeiro")
+            return
+        }
+        let transport = activeTransport == .cloud ? "Nuvem" : "Wi-Fi"
+        if liveActivity.isActive {
+            liveActivity.stopAll()
+            isLockScreenActivityActive = false
+            showToast("Removido da Tela Bloqueada")
+        } else {
+            let started = liveActivity.start(for: tv, transportLabel: transport)
+            isLockScreenActivityActive = started
+            showToast(started ? "Fixado na Tela Bloqueada" : "Ative Atividades ao Vivo nos Ajustes")
+        }
     }
 
     func showToast(_ message: String) {

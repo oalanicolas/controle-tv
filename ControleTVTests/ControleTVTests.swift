@@ -393,4 +393,121 @@ extension ControleTVTests {
         XCTAssertEqual(hello["type"] as? String, "hello")
         XCTAssertNotNil(hello["payload"] as? [String: Any])
     }
+
+    // MARK: - Widget & App Group Storage (v1.5)
+
+    func testTVStoreAppGroupMigrationAndCycle() {
+        let sourceSuite = "test.controletv.legacy.\(UUID().uuidString)"
+        let destSuite = "test.controletv.group.\(UUID().uuidString)"
+        let source = UserDefaults(suiteName: sourceSuite)!
+        let dest = UserDefaults(suiteName: destSuite)!
+        defer {
+            source.removePersistentDomain(forName: sourceSuite)
+            dest.removePersistentDomain(forName: destSuite)
+        }
+
+        let tv1 = TVDevice(name: "Sala", brand: .samsung, ipAddress: "192.168.1.42")
+        let tv2 = TVDevice(name: "Quarto", brand: .lg, ipAddress: "192.168.1.58")
+        let legacyStore = TVStore(defaults: source, migrateStandard: false)
+        legacyStore.upsert(tv1, select: true)
+        legacyStore.upsert(tv2, select: false)
+
+        TVStore.migrateIfNeeded(from: source, to: dest)
+        let migrated = TVStore(defaults: dest, migrateStandard: false)
+        XCTAssertEqual(migrated.savedTVs.count, 2)
+        XCTAssertEqual(migrated.selectedTV?.name, "Sala")
+
+        // Cycling switches Sala -> Quarto -> Sala
+        let next1 = migrated.cycleSelectedTV()
+        XCTAssertEqual(next1?.name, "Quarto")
+        XCTAssertEqual(migrated.selectedTV?.name, "Quarto")
+
+        let next2 = migrated.cycleSelectedTV()
+        XCTAssertEqual(next2?.name, "Sala")
+        XCTAssertEqual(migrated.selectedTV?.name, "Sala")
+    }
+
+    func testWidgetCommandRunnerLabelsAndActionFeedback() {
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .power), "Energia")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .volumeUp), "Vol +")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .volumeDown), "Vol −")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .mute), "Mudo")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .playPause), "Play/Pause")
+
+        let suite = "test.controletv.widget.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        defer { d.removePersistentDomain(forName: suite) }
+        AppGroup.recordWidgetAction("Vol +", defaults: d)
+        XCTAssertEqual(AppGroup.recentWidgetAction(maxAge: 10, defaults: d), "Vol +")
+    }
+
+    // MARK: - v1.6 streaming resolution & hardware volume
+
+    func testStreamingCandidateIDs() {
+        let defaults = StreamingApp.defaults
+        let netflix = defaults.first { $0.id == "netflix" }!
+        let max = defaults.first { $0.id == "max" }!
+        let prime = defaults.first { $0.id == "prime" }!
+
+        let samsungNetflix = StreamingAppResolver.candidates(for: netflix, brand: .samsung, installed: [], cachedID: nil)
+        XCTAssertEqual(samsungNetflix.first, "3201907018807")
+        XCTAssertTrue(samsungNetflix.contains("11101200001"))
+
+        let samsungPrime = StreamingAppResolver.candidates(for: prime, brand: .samsung, installed: [], cachedID: nil)
+        XCTAssertTrue(samsungPrime.contains("3201512006785"))
+
+        let lgMax = StreamingAppResolver.candidates(for: max, brand: .lg, installed: [], cachedID: nil)
+        XCTAssertEqual(lgMax.first, "com.wbd.stream")
+        XCTAssertTrue(lgMax.contains("com.hbo.hbomax"))
+
+        // Installed app reported by the TV comes before known IDs; cached working ID comes first.
+        let installed = [TVInstalledApp(id: "tv-netflix-id", name: "Netflix", appType: 2)]
+        let withInstalled = StreamingAppResolver.candidates(for: netflix, brand: .samsung, installed: installed, cachedID: nil)
+        XCTAssertEqual(withInstalled.first, "tv-netflix-id")
+        let withCache = StreamingAppResolver.candidates(for: netflix, brand: .samsung, installed: installed, cachedID: "cached-id")
+        XCTAssertEqual(withCache.first, "cached-id")
+        XCTAssertEqual(Set(withCache).count, withCache.count)
+    }
+
+    func testStreamingFuzzyMatching() {
+        let defaults = StreamingApp.defaults
+        func svc(_ id: String) -> StreamingApp { defaults.first { $0.id == id }! }
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("max"), name: "HBO Max"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("max"), name: "Max"))
+        XCTAssertFalse(StreamingAppResolver.matches(service: svc("max"), name: "Max Music"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("prime"), name: "Amazon Prime Video"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("disney"), name: "Disney+"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("appletv"), name: "Apple TV"))
+        XCTAssertTrue(StreamingAppResolver.matches(service: svc("youtube"), name: "YouTube"))
+        XCTAssertFalse(StreamingAppResolver.matches(service: svc("youtube"), name: "YouTube Kids"))
+        XCTAssertFalse(StreamingAppResolver.matches(service: svc("netflix"), name: "YouTube"))
+
+        let apps = [
+            TVInstalledApp(id: "a", name: "YouTube Kids", appType: 2),
+            TVInstalledApp(id: "b", name: "YouTube", appType: 2),
+            TVInstalledApp(id: "c", name: "HBO Max", appType: 2)
+        ]
+        XCTAssertEqual(StreamingAppResolver.matchInstalled(service: svc("youtube"), in: apps)?.id, "b")
+        XCTAssertEqual(StreamingAppResolver.matchInstalled(service: svc("max"), in: apps)?.id, "c")
+        XCTAssertEqual(StreamingAppResolver.normalize("  Disney + "), "disney")
+    }
+
+    func testHardwareVolumeDirection() {
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.5625, neutral: 0.5), .up)
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.4375, neutral: 0.5), .down)
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.5, neutral: 0.5), HardwareVolumeLogic.Direction.none)
+        XCTAssertEqual(HardwareVolumeLogic.direction(observed: 0.502, neutral: 0.5), HardwareVolumeLogic.Direction.none)
+        XCTAssertEqual(HardwareVolumeLogic.neutral, 0.5)
+    }
+    func testKeepAliveSettings() {
+        XCTAssertEqual(WebSocketKeepAlive.interval, 15)
+        XCTAssertLessThanOrEqual(WebSocketKeepAlive.pongTimeout, 5)
+    }
+
+    func testMACAddressMatching() {
+        XCTAssertTrue(MACAddress.matches("AA:BB:CC:11:22:33", "aa-bb-cc-11-22-33"))
+        XCTAssertFalse(MACAddress.matches("AA:BB:CC:11:22:33", "AA:BB:CC:11:22:34"))
+        XCTAssertFalse(MACAddress.matches(nil, "AA:BB:CC:11:22:33"))
+        XCTAssertNil(MACAddress.normalized("123"))
+    }
 }

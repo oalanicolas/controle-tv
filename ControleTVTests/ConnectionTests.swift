@@ -4,7 +4,7 @@ import XCTest
 
 /// Minimal WebSocket server standing in for a TV. Records every text frame it receives.
 @MainActor
-private final class MockTV {
+final class MockTV {
     private var listener: NWListener?
     private var connections: [NWConnection] = []
     private(set) var messages: [[String: Any]] = []

@@ -43,6 +43,11 @@ final class SamsungTVController: TVController {
     private var receivedMessage = false
     private var pending = PendingCommandQueue()
     private var wakeTask: Task<Void, Never>?
+    var onCommandSendFailed: (() -> Void)?
+    private var retryTask: Task<Void, Never>?
+    private var retriesLeft = 0
+    /// Not every TV answers pings, so silence only means a dead connection on one that has answered before.
+    private var answersPings = false
     private var wokeByUser = false
     private var isProbingPower = false
     /// Text this app last put in the TV's focused field. The TV replaces the whole field on each
@@ -261,6 +266,7 @@ final class SamsungTVController: TVController {
     // MARK: - Connection Lifecycle
 
     func connect() {
+        retriesLeft = timing.retries
         didFallbackToInsecure = false
         openWebSocket(secure: true)
     }
@@ -268,6 +274,7 @@ final class SamsungTVController: TVController {
     func disconnect() {
         wakeTask?.cancel()
         wakeTask = nil
+        retriesLeft = 0
         wokeByUser = false
         pending.removeAll()
         fieldText = ""
@@ -277,6 +284,8 @@ final class SamsungTVController: TVController {
     }
 
     private func teardownSocket() {
+        retryTask?.cancel()
+        retryTask = nil
         pingTask?.cancel()
         pingTask = nil
         receiveTask?.cancel()
@@ -344,7 +353,8 @@ final class SamsungTVController: TVController {
                         self.didFallbackToInsecure = true
                         self.openWebSocket(secure: false)
                     } else {
-                        self.connectionLost("Não foi possível conectar à TV Samsung.")
+                        // Without a key, trying again would show the permission prompt again.
+                        self.connectionLost("Não foi possível conectar à TV Samsung.", retry: self.token != nil)
                     }
                     return
                 }
@@ -354,21 +364,28 @@ final class SamsungTVController: TVController {
 
     private func startPingLoop(task: URLSessionWebSocketTask) {
         pingTask?.cancel()
+        answersPings = false
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard let interval = self?.timing.pingInterval else { return }
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard !Task.isCancelled, let self, self.webSocketTask === task else { return }
-                task.sendPing { error in
-                    if error != nil {
-                        Task { @MainActor in
-                            if self.webSocketTask === task {
-                                self.state = .disconnected
-                            }
-                        }
-                    }
-                }
+                if self.state.isConnected { await self.checkAlive(task) }
             }
         }
+    }
+
+    private func checkAlive(_ task: URLSessionWebSocketTask) async {
+        if await WebSocketKeepAlive.ping(task, timeout: timing.pongTimeout) {
+            if webSocketTask === task { answersPings = true }
+        } else if webSocketTask === task, state.isConnected, answersPings {
+            connectionLost("Não foi possível conectar à TV Samsung.", retry: true)
+        }
+    }
+
+    func verifyConnection() {
+        guard state.isConnected, let task = webSocketTask else { return }
+        Task { [weak self] in await self?.checkAlive(task) }
     }
 
     private func handleIncomingText(_ text: String) {
@@ -388,6 +405,7 @@ final class SamsungTVController: TVController {
                 onTokenReceived?(newToken)
             }
             tlsDelegate.commitPin()
+            retriesLeft = timing.retries
             state = .connected
             didRepairAfterUnauthorized = false
             pending.drain().forEach { $0() }
@@ -431,7 +449,11 @@ final class SamsungTVController: TVController {
 
     private func sendConnectedKey(_ key: RemoteKey) {
         if Self.leavesTextField(key) { fieldText = "" }
-        sendJSON(Self.makeKeyPayload(key: Self.samsungKeyCode(for: key)))
+        // Power is a toggle: replaying it could switch the TV back.
+        sendJSON(
+            Self.makeKeyPayload(key: Self.samsungKeyCode(for: key)),
+            retry: key == .power ? nil : { [weak self] in self?.sendConnectedKey(key) }
+        )
     }
 
     private static func leavesTextField(_ key: RemoteKey) -> Bool {
@@ -534,18 +556,19 @@ final class SamsungTVController: TVController {
         else if dy > 0 { sendKey(.down) }
     }
 
-    private func sendJSON(_ payload: [String: Any]) {
+    private func sendJSON(_ payload: [String: Any], retry: (() -> Void)? = nil) {
         guard let task = webSocketTask,
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let text = String(data: data, encoding: .utf8) else {
             return
         }
-        task.send(.string(text)) { error in
-            if error != nil {
-                Task { @MainActor in
-                    guard self.webSocketTask === task, self.state.isConnected else { return }
-                    self.state = .disconnected
-                }
+        task.send(.string(text)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let retry { self.pending.enqueue(retry); self.onCommandSendFailed?() }
+                guard self.webSocketTask === task, self.state.isConnected else { return }
+                self.connectionLost("Não foi possível conectar à TV Samsung.", retry: true)
             }
         }
     }
@@ -600,8 +623,21 @@ final class SamsungTVController: TVController {
     }
 
     /// Closes the current attempt. While waking the TV the retry loop keeps going.
-    private func connectionLost(_ message: String) {
+    private func connectionLost(_ message: String, retry: Bool = false) {
         teardownSocket()
-        state = wakeTask == nil ? .failed(message) : .connecting
+        if wakeTask != nil {
+            state = .connecting
+        } else if retry, retriesLeft > 0 {
+            retriesLeft -= 1
+            state = .connecting
+            retryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64((self?.timing.retryDelay ?? 0) * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.webSocketTask == nil else { return }
+                self.didFallbackToInsecure = false
+                self.openWebSocket(secure: true)
+            }
+        } else {
+            state = .failed(message)
+        }
     }
 }

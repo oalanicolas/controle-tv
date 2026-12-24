@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 @MainActor
 final class TVStore: ObservableObject {
@@ -6,18 +9,37 @@ final class TVStore: ObservableObject {
     @Published var selectedTVId: UUID?
 
     private let defaults: UserDefaults
-    private let savedTVsKey = "com.alanicolas.controletv.savedTVs.v1"
-    private let selectedTVKey = "com.alanicolas.controletv.selectedTVId.v1"
+    /// True for the real store, which the widgets also read through the shared Keychain.
+    private let isShared: Bool
+    static let savedTVsKey = "com.alanicolas.controletv.savedTVs.v1"
+    static let selectedTVKey = "com.alanicolas.controletv.selectedTVId.v1"
+    private let savedTVsKey = TVStore.savedTVsKey
+    private let selectedTVKey = TVStore.selectedTVKey
 
     private let tokens: TVTokenStore
     /// TVs whose v1.1 token could not be moved to the Keychain yet; retried on the next launch.
     private var unmigratedTokenIds = Set<UUID>()
 
-    init(defaults: UserDefaults = .standard, tokens: TVTokenStore = KeychainTVTokenStore()) {
-        self.defaults = defaults
+    init(defaults: UserDefaults? = nil, tokens: TVTokenStore = KeychainTVTokenStore(), migrateStandard: Bool = true) {
+        self.isShared = defaults == nil
+        self.defaults = defaults ?? AppGroup.defaults
         self.tokens = tokens
+        if isShared && migrateStandard { Self.migrateIfNeeded(from: .standard, to: self.defaults) }
         load()
     }
+
+    /// One-time migration of saved TVs and selection from standard UserDefaults into the App Group container.
+    static func migrateIfNeeded(from source: UserDefaults, to destination: UserDefaults) {
+        guard destination.data(forKey: savedTVsKey) == nil,
+              let legacyData = source.data(forKey: savedTVsKey) else { return }
+        destination.set(legacyData, forKey: savedTVsKey)
+        if destination.string(forKey: selectedTVKey) == nil,
+           let legacySelected = source.string(forKey: selectedTVKey) {
+            destination.set(legacySelected, forKey: selectedTVKey)
+        }
+    }
+
+    private var pinDefaults: UserDefaults? { isShared ? nil : defaults }
 
     var selectedTV: TVDevice? {
         guard let selectedTVId else { return savedTVs.first }
@@ -151,7 +173,7 @@ final class TVStore: ObservableObject {
             savedTVs[idx].authToken = nil
             savedTVs[idx].networkId = nil
             removeToken(for: id)
-            LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: defaults)
+            LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: pinDefaults)
         }
         savedTVs[idx].brand = brand
         savedTVs[idx].macAddress = (trimmedMAC?.isEmpty ?? true) ? nil : trimmedMAC
@@ -161,7 +183,7 @@ final class TVStore: ObservableObject {
     func delete(id: UUID) {
         savedTVs.removeAll(where: { $0.id == id })
         removeToken(for: id)
-        LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: defaults)
+        LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: pinDefaults)
         if selectedTVId == id {
             selectedTVId = savedTVs.first?.id
         }
@@ -175,6 +197,27 @@ final class TVStore: ObservableObject {
             selectedTVId = device.id
             persist()
         }
+    }
+
+    /// Cycles the active TV to the next saved TV (used by interactive widgets).
+    @discardableResult
+    func cycleSelectedTV() -> TVDevice? {
+        guard !savedTVs.isEmpty else { return nil }
+        let current = savedTVs.firstIndex(where: { $0.id == selectedTVId }) ?? 0
+        let next = savedTVs[(current + 1) % savedTVs.count]
+        selectedTVId = next.id
+        persist()
+        return next
+    }
+
+    /// Picks up a TV change made from a widget while the app was in the background.
+    /// Returns true when the selected TV changed.
+    func adoptWidgetSelection() -> Bool {
+        guard isShared, let id = AppGroup.loadSharedTVState()?.selectedTVId, id != selectedTV?.id,
+              savedTVs.contains(where: { $0.id == id }) else { return false }
+        selectedTVId = id
+        persist()
+        return true
     }
 
     func loadDemoDevices() {
@@ -203,18 +246,23 @@ final class TVStore: ObservableObject {
     }
 
     private func load() {
-        if let data = defaults.data(forKey: savedTVsKey),
-           let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
-            savedTVs = decoded
-            restoreTokens()
-            LocalNetworkTLSDelegate.migrateHostPins(
-                to: decoded.map { ($0.id.uuidString, $0.ipAddress) }, defaults: defaults
-            )
+        let shared = isShared ? AppGroup.loadSharedTVState() : nil
+        if let shared, !shared.savedTVs.isEmpty {
+            savedTVs = shared.savedTVs
+            selectedTVId = shared.selectedTVId ?? shared.savedTVs.first?.id
+        } else {
+            if let data = defaults.data(forKey: savedTVsKey),
+               let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
+                savedTVs = decoded
+            }
+            selectedTVId = defaults.string(forKey: selectedTVKey).flatMap(UUID.init(uuidString:))
         }
-        if let idStr = defaults.string(forKey: selectedTVKey),
-           let uuid = UUID(uuidString: idStr) {
-            selectedTVId = uuid
-        }
+        guard !savedTVs.isEmpty else { return }
+        restoreTokens()
+        LocalNetworkTLSDelegate.migrateHostPins(
+            to: savedTVs.map { ($0.id.uuidString, $0.ipAddress) }, defaults: pinDefaults
+        )
+        if isShared && shared == nil { persist() }
     }
 
     /// Reads credentials from the Keychain, moving the ones v1.1 kept in UserDefaults.
@@ -247,6 +295,11 @@ final class TVStore: ObservableObject {
         } else {
             defaults.removeObject(forKey: selectedTVKey)
         }
+        guard isShared else { return }
+        AppGroup.saveSharedTVState(savedTVs: sanitized, selectedTVId: selectedTVId)
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 }
 

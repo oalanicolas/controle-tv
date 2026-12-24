@@ -113,6 +113,7 @@ final class SmartThingsSession {
     private(set) var credential: SmartThingsOAuthCredential?
     private let urlSession: URLSession
     private let persist: (SmartThingsOAuthCredential?) -> Void
+    private let reload: () -> SmartThingsOAuthCredential?
     private let now: () -> Date
     private var renewal: Task<String, Error>?
 
@@ -120,11 +121,13 @@ final class SmartThingsSession {
         credential: SmartThingsOAuthCredential?,
         urlSession: URLSession = .shared,
         now: @escaping () -> Date = Date.init,
+        reload: @escaping () -> SmartThingsOAuthCredential? = { nil },
         persist: @escaping (SmartThingsOAuthCredential?) -> Void
     ) {
         self.credential = credential
         self.urlSession = urlSession
         self.now = now
+        self.reload = reload
         self.persist = persist
     }
 
@@ -141,6 +144,10 @@ final class SmartThingsSession {
 
     /// `rejected` is an access token the API just refused; it forces a renewal unless one already happened.
     func accessToken(rejected: String? = nil) async throws -> String {
+        // A widget may have renewed the login meanwhile, which invalidates the refresh token held here.
+        if credential != nil, renewal == nil, let saved = reload(), saved.issuedAt > (credential?.issuedAt ?? .distantPast) {
+            credential = saved
+        }
         guard let current = credential else { throw CloudError.unauthorized }
         let wasRejected = rejected == current.accessToken
         if !wasRejected && !current.needsRefresh(now: now()) { return current.accessToken }

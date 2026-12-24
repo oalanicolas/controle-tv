@@ -7,3 +7,4 @@ screens*.tgz
 xcuserdata/
 .DS_Store
 .screens/
+.derived-release/

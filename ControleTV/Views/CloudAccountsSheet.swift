@@ -302,7 +302,7 @@ struct CloudAccountsSheet: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
                 }
-                .buttonStyle(TactileButtonStyle(cornerRadius: 13, fillColor: RemoteTheme.powerRed.opacity(0.10), borderColor: RemoteTheme.powerRed.opacity(0.25)))
+                .buttonStyle(TactileButtonStyle(cornerRadius: 13, fillColor: RemoteTheme.keyCap))
             }
 
             if let message {

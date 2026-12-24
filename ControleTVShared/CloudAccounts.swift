@@ -19,9 +19,12 @@ final class CloudAccounts: ObservableObject {
     let smartThingsSession: SmartThingsSession
 
     init(demo: Bool = false) {
-        let saved = demo ? nil : KeychainStore.read(.smartThingsOAuth)
-            .flatMap { try? JSONDecoder().decode(SmartThingsOAuthCredential.self, from: Data($0.utf8)) }
-        smartThingsSession = SmartThingsSession(credential: saved) { credential in
+        let load = {
+            KeychainStore.read(.smartThingsOAuth)
+                .flatMap { try? JSONDecoder().decode(SmartThingsOAuthCredential.self, from: Data($0.utf8)) }
+        }
+        let saved = demo ? nil : load()
+        smartThingsSession = SmartThingsSession(credential: saved, reload: demo ? { nil } : load) { credential in
             if let credential, let data = try? JSONEncoder().encode(credential) {
                 KeychainStore.save(String(decoding: data, as: UTF8.self), for: .smartThingsOAuth)
             } else {

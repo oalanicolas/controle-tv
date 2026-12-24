@@ -44,6 +44,11 @@ final class LGTVController: TVController {
     private var isPlaying = true
     private var wiredIsConnected = false
     private var wakeTask: Task<Void, Never>?
+    var onCommandSendFailed: (() -> Void)?
+    private var retryTask: Task<Void, Never>?
+    private var retriesLeft = 0
+    /// Not every TV answers pings, so silence only means a dead connection on one that has answered before.
+    private var answersPings = false
 
     init(
         device: TVDevice,
@@ -234,6 +239,7 @@ final class LGTVController: TVController {
     // MARK: - Connection Lifecycle
 
     func connect() {
+        retriesLeft = timing.retries
         didFallbackToInsecure = false
         openMainSocket(secure: true)
     }
@@ -241,6 +247,7 @@ final class LGTVController: TVController {
     func disconnect() {
         wakeTask?.cancel()
         wakeTask = nil
+        retriesLeft = 0
         pending.removeAll()
         tlsDelegate.discardPendingPin()
         teardownSocket()
@@ -248,6 +255,8 @@ final class LGTVController: TVController {
     }
 
     private func teardownSocket() {
+        retryTask?.cancel()
+        retryTask = nil
         pingTask?.cancel()
         pingTask = nil
         receiveTask?.cancel()
@@ -333,7 +342,7 @@ final class LGTVController: TVController {
                         self.didFallbackToInsecure = true
                         self.openMainSocket(secure: false)
                     } else {
-                        self.connectionLost("Não foi possível conectar à TV LG.")
+                        self.connectionLost("Não foi possível conectar à TV LG.", retry: true)
                     }
                     return
                 }
@@ -343,21 +352,28 @@ final class LGTVController: TVController {
 
     private func startPingLoop(task: URLSessionWebSocketTask) {
         pingTask?.cancel()
+        answersPings = false
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard let interval = self?.timing.pingInterval else { return }
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard !Task.isCancelled, let self, self.mainSocket === task else { return }
-                task.sendPing { error in
-                    if error != nil {
-                        Task { @MainActor in
-                            if self.mainSocket === task {
-                                self.state = .disconnected
-                            }
-                        }
-                    }
-                }
+                if self.state.isConnected { await self.checkAlive(task) }
             }
         }
+    }
+
+    private func checkAlive(_ task: URLSessionWebSocketTask) async {
+        if await WebSocketKeepAlive.ping(task, timeout: timing.pongTimeout) {
+            if mainSocket === task { answersPings = true }
+        } else if mainSocket === task, state.isConnected, answersPings {
+            connectionLost("Não foi possível conectar à TV LG.", retry: true)
+        }
+    }
+
+    func verifyConnection() {
+        guard state.isConnected, let task = mainSocket else { return }
+        Task { [weak self] in await self?.checkAlive(task) }
     }
 
     private func handleIncomingText(_ text: String) {
@@ -387,6 +403,7 @@ final class LGTVController: TVController {
                 onTokenReceived?(key)
             }
             tlsDelegate.commitPin()
+            retriesLeft = timing.retries
             state = .connected
             bootstrapConnectedState()
             pending.drain().forEach { $0() }
@@ -658,22 +675,28 @@ final class LGTVController: TVController {
     private func sendSSAP(uri: String, payload: [String: Any]? = nil) -> String {
         let id = nextRequestId()
         pendingRequests[id] = uri
-        sendJSON(Self.makeRequestPayload(id: id, uri: uri, payload: payload))
+        // Reads are repeated on reconnect anyway; power must never be replayed.
+        let isCommand = !uri.contains("/get") && uri != "ssap://system/turnOff"
+        sendJSON(
+            Self.makeRequestPayload(id: id, uri: uri, payload: payload),
+            retry: isCommand ? { [weak self] in _ = self?.sendSSAP(uri: uri, payload: payload) } : nil
+        )
         return id
     }
 
-    private func sendJSON(_ object: [String: Any]) {
+    private func sendJSON(_ object: [String: Any], retry: (() -> Void)? = nil) {
         guard let socket = mainSocket,
               let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else {
             return
         }
-        socket.send(.string(text)) { error in
-            if error != nil {
-                Task { @MainActor in
-                    guard self.mainSocket === socket, self.state.isConnected else { return }
-                    self.state = .disconnected
-                }
+        socket.send(.string(text)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let retry { self.pending.enqueue(retry); self.onCommandSendFailed?() }
+                guard self.mainSocket === socket, self.state.isConnected else { return }
+                self.connectionLost("Não foi possível conectar à TV LG.", retry: true)
             }
         }
     }
@@ -690,9 +713,9 @@ final class LGTVController: TVController {
         socket.send(.string(frame)) { [weak self] error in
             if error != nil {
                 Task { @MainActor [weak self] in
-                    guard let self, self.pointerSocket === socket else { return }
-                    self.pointerSocket = nil
-                    self.requestPointerSocket()
+                    guard let self, self.state.isConnected else { return }
+                    if self.pointerSocket === socket { self.pointerSocket = nil }
+                    self.sendPointerFrame(frame)
                 }
             }
         }
@@ -746,8 +769,21 @@ final class LGTVController: TVController {
     }
 
     /// Closes the current attempt. While waking the TV the retry loop keeps going.
-    private func connectionLost(_ message: String) {
+    private func connectionLost(_ message: String, retry: Bool = false) {
         teardownSocket()
-        state = wakeTask == nil ? .failed(message) : .connecting
+        if wakeTask != nil {
+            state = .connecting
+        } else if retry, retriesLeft > 0 {
+            retriesLeft -= 1
+            state = .connecting
+            retryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64((self?.timing.retryDelay ?? 0) * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.mainSocket == nil else { return }
+                self.didFallbackToInsecure = false
+                self.openMainSocket(secure: true)
+            }
+        } else {
+            state = .failed(message)
+        }
     }
 }

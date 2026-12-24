@@ -6,6 +6,21 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		CC0000000000000000000049 /* ControleTVWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000041 /* ControleTVWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CC0000000000000000000101 /* ControleTV/Models/TVDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000201 /* ControleTV/Models/TVDevice.swift */; };
+		CC0000000000000000000102 /* ControleTV/Models/TVStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000202 /* ControleTV/Models/TVStore.swift */; };
+		CC0000000000000000000103 /* ControleTV/Cloud/KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000203 /* ControleTV/Cloud/KeychainStore.swift */; };
+		CC0000000000000000000104 /* ControleTV/Cloud/SmartThingsAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000204 /* ControleTV/Cloud/SmartThingsAPI.swift */; };
+		CC0000000000000000000105 /* ControleTV/Cloud/LGThinQAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000205 /* ControleTV/Cloud/LGThinQAPI.swift */; };
+		CC0000000000000000000106 /* ControleTV/Networking/LocalNetworkTLSDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000206 /* ControleTV/Networking/LocalNetworkTLSDelegate.swift */; };
+		CC0000000000000000000107 /* ControleTV/Networking/WakeOnLAN.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000207 /* ControleTV/Networking/WakeOnLAN.swift */; };
+		CC0000000000000000000108 /* ControleTV/Networking/TVControllerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000208 /* ControleTV/Networking/TVControllerProtocol.swift */; };
+		CC0000000000000000000109 /* ControleTV/Networking/SamsungTVController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000209 /* ControleTV/Networking/SamsungTVController.swift */; };
+		CC0000000000000000000110 /* ControleTV/Networking/LGTVController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000210 /* ControleTV/Networking/LGTVController.swift */; };
+		CC0000000000000000000111 /* ControleTV/Views/Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000211 /* ControleTV/Views/Theme.swift */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		CC0000000000000000000020 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -14,11 +29,44 @@
 			remoteGlobalIDString = CC0000000000000000000006;
 			remoteInfo = ControleTV;
 		};
+		CC0000000000000000000040 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CC0000000000000000000010 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CC0000000000000000000044;
+			remoteInfo = ControleTVWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CC0000000000000000000050 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				CC0000000000000000000049 /* ControleTVWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		CC0000000000000000000001 /* ControleTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ControleTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC0000000000000000000021 /* ControleTVTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ControleTVTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0000000000000000000041 /* ControleTVWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ControleTVWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0000000000000000000201 /* ControleTV/Models/TVDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Models/TVDevice.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000202 /* ControleTV/Models/TVStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Models/TVStore.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000203 /* ControleTV/Cloud/KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Cloud/KeychainStore.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000204 /* ControleTV/Cloud/SmartThingsAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Cloud/SmartThingsAPI.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000205 /* ControleTV/Cloud/LGThinQAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Cloud/LGThinQAPI.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000206 /* ControleTV/Networking/LocalNetworkTLSDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Networking/LocalNetworkTLSDelegate.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000207 /* ControleTV/Networking/WakeOnLAN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Networking/WakeOnLAN.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000208 /* ControleTV/Networking/TVControllerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Networking/TVControllerProtocol.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000209 /* ControleTV/Networking/SamsungTVController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Networking/SamsungTVController.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000210 /* ControleTV/Networking/LGTVController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Networking/LGTVController.swift"; sourceTree = "<group>"; };
+		CC0000000000000000000211 /* ControleTV/Views/Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ControleTV/Views/Theme.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -30,6 +78,16 @@
 		CC0000000000000000000022 /* ControleTVTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = ControleTVTests;
+			sourceTree = "<group>";
+		};
+		CC0000000000000000000042 /* ControleTVShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ControleTVShared;
+			sourceTree = "<group>";
+		};
+		CC0000000000000000000043 /* ControleTVWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ControleTVWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -49,6 +107,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000000000000000000046 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -56,6 +121,8 @@
 			isa = PBXGroup;
 			children = (
 				CC0000000000000000000002 /* ControleTV */,
+				CC0000000000000000000042 /* ControleTVShared */,
+				CC0000000000000000000043 /* ControleTVWidget */,
 				CC0000000000000000000022 /* ControleTVTests */,
 				CC0000000000000000000005 /* Products */,
 			);
@@ -65,6 +132,7 @@
 			isa = PBXGroup;
 			children = (
 				CC0000000000000000000001 /* ControleTV.app */,
+				CC0000000000000000000041 /* ControleTVWidget.appex */,
 				CC0000000000000000000021 /* ControleTVTests.xctest */,
 			);
 			name = Products;
@@ -80,13 +148,16 @@
 				CC0000000000000000000008 /* Sources */,
 				CC0000000000000000000003 /* Frameworks */,
 				CC0000000000000000000009 /* Resources */,
+				CC0000000000000000000050 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CC0000000000000000000051 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				CC0000000000000000000002 /* ControleTV */,
+				CC0000000000000000000042 /* ControleTVShared */,
 			);
 			name = ControleTV;
 			packageProductDependencies = (
@@ -94,6 +165,29 @@
 			productName = ControleTV;
 			productReference = CC0000000000000000000001 /* ControleTV.app */;
 			productType = "com.apple.product-type.application";
+		};
+		CC0000000000000000000044 /* ControleTVWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CC0000000000000000000045 /* Build configuration list for PBXNativeTarget "ControleTVWidget" */;
+			buildPhases = (
+				CC0000000000000000000047 /* Sources */,
+				CC0000000000000000000046 /* Frameworks */,
+				CC0000000000000000000048 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CC0000000000000000000043 /* ControleTVWidget */,
+				CC0000000000000000000042 /* ControleTVShared */,
+			);
+			name = ControleTVWidget;
+			packageProductDependencies = (
+			);
+			productName = ControleTVWidget;
+			productReference = CC0000000000000000000041 /* ControleTVWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		CC0000000000000000000024 /* ControleTVTests */ = {
 			isa = PBXNativeTarget;
@@ -131,6 +225,9 @@
 					CC0000000000000000000006 = {
 						CreatedOnToolsVersion = 16.0;
 					};
+					CC0000000000000000000044 = {
+						CreatedOnToolsVersion = 16.0;
+					};
 					CC0000000000000000000024 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = CC0000000000000000000006;
@@ -152,6 +249,7 @@
 			projectRoot = "";
 			targets = (
 				CC0000000000000000000006 /* ControleTV */,
+				CC0000000000000000000044 /* ControleTVWidget */,
 				CC0000000000000000000024 /* ControleTVTests */,
 			);
 		};
@@ -159,6 +257,13 @@
 
 /* Begin PBXResourcesBuildPhase section */
 		CC0000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000000000000000000048 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -182,6 +287,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000000000000000000047 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CC0000000000000000000101 /* ControleTV/Models/TVDevice.swift in Sources */,
+				CC0000000000000000000102 /* ControleTV/Models/TVStore.swift in Sources */,
+				CC0000000000000000000103 /* ControleTV/Cloud/KeychainStore.swift in Sources */,
+				CC0000000000000000000104 /* ControleTV/Cloud/SmartThingsAPI.swift in Sources */,
+				CC0000000000000000000105 /* ControleTV/Cloud/LGThinQAPI.swift in Sources */,
+				CC0000000000000000000106 /* ControleTV/Networking/LocalNetworkTLSDelegate.swift in Sources */,
+				CC0000000000000000000107 /* ControleTV/Networking/WakeOnLAN.swift in Sources */,
+				CC0000000000000000000108 /* ControleTV/Networking/TVControllerProtocol.swift in Sources */,
+				CC0000000000000000000109 /* ControleTV/Networking/SamsungTVController.swift in Sources */,
+				CC0000000000000000000110 /* ControleTV/Networking/LGTVController.swift in Sources */,
+				CC0000000000000000000111 /* ControleTV/Views/Theme.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		CC0000000000000000000026 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -196,6 +319,11 @@
 			isa = PBXTargetDependency;
 			target = CC0000000000000000000006 /* ControleTV */;
 			targetProxy = CC0000000000000000000020 /* PBXContainerItemProxy */;
+		};
+		CC0000000000000000000051 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CC0000000000000000000044 /* ControleTVWidget */;
+			targetProxy = CC0000000000000000000040 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -251,8 +379,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/ControleTV.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = CD27X5XRM5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -268,7 +397,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.6.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alanicolas.controletv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -285,8 +414,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/ControleTV.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = CD27X5XRM5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -302,9 +432,67 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.6.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alanicolas.controletv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		CC0000000000000000000052 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/ControleTVWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				DEVELOPMENT_TEAM = CD27X5XRM5;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/WidgetInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Controle TV";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.6.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alanicolas.controletv.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		CC0000000000000000000053 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/ControleTVWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				DEVELOPMENT_TEAM = CD27X5XRM5;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/WidgetInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Controle TV";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.6.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alanicolas.controletv.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -319,10 +507,10 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = CD27X5XRM5;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.6.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alanicolas.controletv.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -337,10 +525,10 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 9;
 				DEVELOPMENT_TEAM = CD27X5XRM5;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.6.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alanicolas.controletv.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -358,6 +546,15 @@
 			buildConfigurations = (
 				CC0000000000000000000014 /* Debug */,
 				CC0000000000000000000015 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CC0000000000000000000045 /* Build configuration list for PBXNativeTarget "ControleTVWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CC0000000000000000000052 /* Debug */,
+				CC0000000000000000000053 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
