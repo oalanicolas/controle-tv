@@ -224,6 +224,7 @@ struct StreamingApp: Identifiable, Equatable, Hashable, Sendable {
     let lgAppId: String
 
     var logoAssetName: String { "logo_\(id)" }
+    var iconAssetName: String { "icon_\(id)" }
 
     /// Names the TV may report for this service (lowercased, accents kept simple).
     var matchKeywords: [String] {
@@ -290,15 +291,6 @@ struct StreamingApp: Identifiable, Equatable, Hashable, Sendable {
             lgAppId: "com.apple.appletv"
         ),
         StreamingApp(
-            id: "globoplay",
-            name: "Globoplay",
-            symbol: "play.circle.fill",
-            tintHex: 0xF94C10,
-            samsungAppId: "3201908019041",
-            samsungFallbackId: nil,
-            lgAppId: "globoplay"
-        ),
-        StreamingApp(
             id: "max",
             name: "Max",
             symbol: "sparkles",
@@ -306,15 +298,6 @@ struct StreamingApp: Identifiable, Equatable, Hashable, Sendable {
             samsungAppId: "3202301029760",
             samsungFallbackId: nil,
             lgAppId: "com.wbd.stream"
-        ),
-        StreamingApp(
-            id: "spotify",
-            name: "Spotify",
-            symbol: "music.note",
-            tintHex: 0x1DB954,
-            samsungAppId: "3201606009684",
-            samsungFallbackId: nil,
-            lgAppId: "spotify-beehive"
         )
     ]
 }

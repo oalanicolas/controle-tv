@@ -7,13 +7,13 @@ struct MainRemoteView: View {
     var body: some View {
         GeometryReader { proxy in
             let h = proxy.size.height
-            let padHeight = min(245, max(210, h * 0.30))
+            let padHeight = min(215, max(190, h * 0.27))
             ZStack {
-                Color.black.ignoresSafeArea()
+                ObsidianBackground()
 
                 VStack(spacing: 0) {
                     topHeader
-                        .padding(.top, 4)
+                        .padding(.top, 2)
 
                     if showsBanner {
                         PairingBannerView(
@@ -43,7 +43,7 @@ struct MainRemoteView: View {
 
                     Spacer(minLength: 18)
 
-                    streamingGrid(tileHeight: min(80, max(64, h * 0.092)))
+                    streamingGrid
                         .padding(.bottom, 8)
                 }
                 .padding(.horizontal, 24)
@@ -167,7 +167,7 @@ struct MainRemoteView: View {
                         .foregroundStyle(RemoteTheme.powerRed)
                         .frame(width: 40, height: 40)
                 }
-                .buttonStyle(AppleButtonStyle(shape: .circle))
+                .buttonStyle(AppleButtonStyle(shape: .circle, material: true))
                 .accessibilityLabel("Ligar ou desligar")
 
                 Spacer()
@@ -181,7 +181,7 @@ struct MainRemoteView: View {
                         .foregroundStyle(RemoteTheme.inkPrimary)
                         .frame(width: 40, height: 40)
                 }
-                .buttonStyle(AppleButtonStyle(shape: .circle))
+                .buttonStyle(AppleButtonStyle(shape: .circle, material: true))
                 .accessibilityLabel("Teclado")
             }
         }
@@ -202,30 +202,44 @@ struct MainRemoteView: View {
             return "Desconectada"
         }
     }
-    // MARK: - Core actions (Voltar · Início · Play/Pause · Entradas)
+    // MARK: - Core actions (Voltar · Início · Reproduzir · Entradas)
 
     private var coreActions: some View {
-        HStack {
+        HStack(alignment: .top, spacing: 0) {
             circleButton(symbol: "chevron.backward", label: "Voltar") { viewModel.press(.back) }
-            Spacer()
+            Spacer(minLength: 0)
             circleButton(symbol: "tv", label: "Início") { viewModel.press(.home) }
-            Spacer()
-            circleButton(symbol: "playpause.fill", label: "Reproduzir ou pausar", glyphSize: 20) { viewModel.press(.playPause) }
-            Spacer()
+            Spacer(minLength: 0)
+            circleButton(symbol: "playpause.fill", label: "Reproduzir", glyphSize: 19) { viewModel.press(.playPause) }
+            Spacer(minLength: 0)
             circleButton(symbol: "rectangle.on.rectangle", label: "Entradas") { viewModel.press(.source) }
         }
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 4)
     }
 
-    private func circleButton(symbol: String, label: String, glyphSize: CGFloat = 20, action: @escaping () -> Void) -> some View {
+    private func circleButton(symbol: String, label: String, glyphSize: CGFloat = 19, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: glyphSize, weight: .medium))
-                .foregroundStyle(RemoteTheme.inkPrimary)
-                .frame(width: 60, height: 60)
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: glyphSize, weight: .medium))
+                    .foregroundStyle(RemoteTheme.inkPrimary)
+                    .frame(width: 54, height: 54)
+                    .background(
+                        Circle()
+                            .fill(RemoteTheme.vertical(RemoteTheme.keyTop, RemoteTheme.keyBottom))
+                            .overlay(Circle().stroke(RemoteTheme.specularRim, lineWidth: 0.6))
+                            .shadow(color: Color.black.opacity(0.45), radius: 8, y: 4)
+                    )
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+            .frame(width: 76)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(AppleButtonStyle(shape: .circle))
-        .accessibilityLabel(label)
+        .buttonStyle(LabeledCirclePressStyle())
+        .accessibilityLabel(label == "Reproduzir" ? "Reproduzir ou pausar" : label)
     }
 
     // MARK: - Volume row
@@ -235,7 +249,7 @@ struct MainRemoteView: View {
             HStack(spacing: 0) {
                 Button { viewModel.press(.volumeDown) } label: {
                     Image(systemName: "minus")
-                        .font(.system(size: 20, weight: .medium))
+                        .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(RemoteTheme.inkPrimary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
@@ -256,7 +270,7 @@ struct MainRemoteView: View {
                             .foregroundStyle(Color.white.opacity(0.35))
                     }
                 }
-                .frame(width: 44, height: 56)
+                .frame(width: 44, height: 52)
                 .allowsHitTesting(false)
 
                 Button { viewModel.press(.volumeUp) } label: {
@@ -269,11 +283,12 @@ struct MainRemoteView: View {
                 .buttonStyle(PillHalfStyle())
                 .accessibilityLabel("Aumentar volume")
             }
-            .frame(height: 56)
+            .frame(height: 52)
             .background(
                 Capsule()
-                    .fill(RemoteTheme.surface)
-                    .overlay(Capsule().stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
+                    .fill(RemoteTheme.vertical(RemoteTheme.keyTop, RemoteTheme.keyBottom))
+                    .overlay(Capsule().stroke(RemoteTheme.specularRim, lineWidth: 0.6))
+                    .shadow(color: Color.black.opacity(0.45), radius: 8, y: 4)
             )
 
             Button {
@@ -282,41 +297,84 @@ struct MainRemoteView: View {
                 Image(systemName: "speaker.slash.fill")
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(viewModel.isMuted ? Color.black : RemoteTheme.inkPrimary)
-                    .frame(width: 56, height: 56)
+                    .frame(width: 52, height: 52)
             }
             .buttonStyle(
                 AppleButtonStyle(
                     shape: .circle,
                     fill: viewModel.isMuted ? Color.white.opacity(0.92) : RemoteTheme.surface,
-                    pressedFill: viewModel.isMuted ? Color.white.opacity(0.75) : RemoteTheme.keyCapPressed
+                    pressedFill: viewModel.isMuted ? Color.white.opacity(0.75) : RemoteTheme.keyCapPressed,
+                    material: !viewModel.isMuted
                 )
             )
             .accessibilityLabel("Mudo")
         }
     }
 
-    // MARK: - Streaming grid (4 x 2)
+    // MARK: - Streaming grid (2 x 3, icon + name)
 
-    private func streamingGrid(tileHeight: CGFloat) -> some View {
+    private var streamingGrid: some View {
         let apps = StreamingApp.defaults
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
         return LazyVGrid(columns: columns, spacing: 10) {
             ForEach(apps) { app in
                 Button {
                     viewModel.launchStreaming(app)
                 } label: {
-                    Image(app.logoAssetName)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: tileHeight, height: tileHeight)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: tileHeight)
+                    HStack(spacing: 11) {
+                        Image(app.iconAssetName)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 30, height: 30)
+                        Text(app.name)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
                 }
-                .buttonStyle(AppleButtonStyle(shape: .rounded(18)))
+                .buttonStyle(StreamingTileStyle())
                 .accessibilityLabel(app.name)
             }
         }
+    }
+}
+
+/// Horizontal streaming tile: matte dark gradient, top-lit rim, ambient shadow.
+private struct StreamingTileStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(
+                        RemoteTheme.vertical(
+                            pressed ? RemoteTheme.tilePressedTop : RemoteTheme.tileTop,
+                            pressed ? RemoteTheme.tilePressedBottom : RemoteTheme.tileBottom
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(RemoteTheme.specularRim, lineWidth: 0.6)
+                    )
+                    .shadow(color: Color.black.opacity(pressed ? 0.25 : 0.4), radius: 8, y: 4)
+            )
+            .scaleEffect(pressed ? 0.96 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: pressed)
+    }
+}
+
+/// Press feedback for labeled circular buttons (background lives in the label).
+private struct LabeledCirclePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 

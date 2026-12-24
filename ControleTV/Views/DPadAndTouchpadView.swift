@@ -19,46 +19,49 @@ struct AppleTouchPadView: View {
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
+            let ringDiameter = min(176, size.height - 34)
             ZStack {
-                RoundedRectangle(cornerRadius: 36, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [RemoteTheme.padTop, RemoteTheme.padBottom],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .fill(RemoteTheme.vertical(RemoteTheme.padRecessTop, RemoteTheme.padRecessBottom))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 34, style: .continuous)
+                            .stroke(RemoteTheme.specularRim, lineWidth: 0.6)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 36, style: .continuous)
-                            .stroke(RemoteTheme.rimGradient, lineWidth: 0.5)
+                        // Inner top shade: recessed surface
+                        RoundedRectangle(cornerRadius: 34, style: .continuous)
+                            .stroke(Color.black.opacity(0.55), lineWidth: 1.2)
+                            .blur(radius: 1.2)
+                            .mask(
+                                LinearGradient(colors: [Color.black, Color.clear], startPoint: .top, endPoint: .center)
+                            )
                     )
 
-                // Directional markers
-                directionalMarkers(size: size)
+                clickRing(diameter: ringDiameter)
 
                 // Touch glow
-                if let p = touchPoint {
+                if let pt = touchPoint {
                     Circle()
                         .fill(
                             RadialGradient(
-                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.0)],
+                                colors: [Color.white.opacity(0.14), Color.white.opacity(0.0)],
                                 center: .center,
                                 startRadius: 0,
-                                endRadius: 70
+                                endRadius: 64
                             )
                         )
-                        .frame(width: 140, height: 140)
-                        .position(p)
+                        .frame(width: 128, height: 128)
+                        .position(pt)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
 
                 if brand == .lg {
                     cursorToggle
-                        .position(x: size.width - 52, y: size.height - 28)
+                        .position(x: size.width - 50, y: size.height - 24)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -129,30 +132,59 @@ struct AppleTouchPadView: View {
         return ny < 0 ? .up : .down
     }
 
-    private func directionalMarkers(size: CGSize) -> some View {
-        let inset: CGFloat = 26
+    /// Siri Remote style circular click ring with chevrons and a center OK disc.
+    private func clickRing(diameter: CGFloat) -> some View {
+        let okDiameter = diameter * 0.39
+        let chevronOffset = (diameter / 2 + okDiameter / 2) / 2
         return ZStack {
-            marker(.up).position(x: size.width / 2, y: inset)
-            marker(.down).position(x: size.width / 2, y: size.height - inset)
-            marker(.left).position(x: inset, y: size.height / 2)
-            marker(.right).position(x: size.width - inset, y: size.height / 2)
+            Circle()
+                .fill(RemoteTheme.vertical(RemoteTheme.ringTop, RemoteTheme.ringBottom))
+                .overlay(Circle().stroke(RemoteTheme.specularRim, lineWidth: 0.6))
+                .shadow(color: Color.black.opacity(0.5), radius: 10, y: 5)
+                .frame(width: diameter, height: diameter)
 
-            // Center OK hint: faint concentric ring + dot
+            chevron("chevron.up", .up).offset(y: -chevronOffset)
+            chevron("chevron.down", .down).offset(y: chevronOffset)
+            chevron("chevron.left", .left).offset(x: -chevronOffset)
+            chevron("chevron.right", .right).offset(x: chevronOffset)
+
             Circle()
-                .stroke(Color.white.opacity(highlight == .enter ? 0.4 : 0.11), lineWidth: 1)
-                .frame(width: 64, height: 64)
-            Circle()
-                .fill(Color.white.opacity(highlight == .enter ? 0.7 : 0.26))
-                .frame(width: 6, height: 6)
+                .fill(
+                    RemoteTheme.vertical(
+                        highlight == .enter ? RemoteTheme.keyPressedTop : RemoteTheme.okTop,
+                        highlight == .enter ? RemoteTheme.keyPressedBottom : RemoteTheme.okBottom
+                    )
+                )
+                .overlay(Circle().stroke(RemoteTheme.specularRim, lineWidth: 0.6))
+                .overlay(
+                    Circle()
+                        .stroke(Color.black.opacity(0.35), lineWidth: 0.5)
+                        .padding(-1.5)
+                )
+                .shadow(color: Color.black.opacity(0.45), radius: 6, y: 3)
+                .overlay(
+                    Text("OK")
+                        .font(.system(size: 13, weight: .medium))
+                        .tracking(0.4)
+                        .foregroundStyle(Color.white.opacity(highlight == .enter ? 0.85 : 0.48))
+                )
+                .frame(width: okDiameter, height: okDiameter)
+                .scaleEffect(highlight == .enter ? 0.95 : 1.0)
         }
         .allowsHitTesting(false)
     }
 
-    private func marker(_ key: RemoteKey) -> some View {
-        Circle()
-            .fill(Color.white.opacity(highlight == key ? 0.9 : 0.30))
-            .frame(width: 5, height: 5)
-            .scaleEffect(highlight == key ? 1.8 : 1.0)
+    private func chevron(_ symbol: String, _ key: RemoteKey) -> some View {
+        let active = highlight == key
+        return Image(systemName: symbol)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(active ? 0.95 : 0.38))
+            .frame(width: 34, height: 34)
+            .background(
+                Circle()
+                    .fill(Color.white.opacity(active ? 0.08 : 0))
+            )
+            .scaleEffect(active ? 1.15 : 1.0)
     }
 
     private var cursorToggle: some View {
