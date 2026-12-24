@@ -2,15 +2,18 @@ import SwiftUI
 import UIKit
 
 enum RemoteTheme {
-    static let background = Color(red: 0.051, green: 0.055, blue: 0.067)       // #0D0E11
-    static let surface = Color(red: 0.090, green: 0.098, blue: 0.118)          // #17191E
-    static let keyCap = Color(red: 0.118, green: 0.129, blue: 0.157)           // #1E2128
-    static let keyCapPressed = Color(red: 0.165, green: 0.180, blue: 0.216)    // #2A2E37
-    static let dpadWell = Color(red: 0.075, green: 0.082, blue: 0.098)         // #131519
-    static let powerRed = Color(red: 0.937, green: 0.267, blue: 0.267)         // #EF4444
-    static let inkPrimary = Color(red: 0.957, green: 0.961, blue: 0.969)       // #F4F5F7
-    static let inkSecondary = Color(red: 0.557, green: 0.584, blue: 0.639)     // #8E95A3
-    static let inkTertiary = Color(red: 0.361, green: 0.384, blue: 0.439)      // #5C6270
+    static let background = Color.black
+    static let surface = Color(white: 0.11)            // #1C1C1E
+    static let keyCap = Color(white: 0.11)             // #1C1C1E
+    static let keyCapPressed = Color(white: 0.17)      // #2C2C2E
+    static let chip = Color(red: 0.094, green: 0.094, blue: 0.102)      // #18181A
+    static let padTop = Color(red: 0.106, green: 0.106, blue: 0.118)    // #1B1B1E
+    static let padBottom = Color(red: 0.075, green: 0.075, blue: 0.082) // #131315
+    static let dpadWell = Color(white: 0.08)
+    static let powerRed = Color(red: 1.0, green: 0.271, blue: 0.227)    // #FF453A
+    static let inkPrimary = Color.white.opacity(0.95)
+    static let inkSecondary = Color.white.opacity(0.50)
+    static let inkTertiary = Color.white.opacity(0.30)
 
     static let rimGradient = LinearGradient(
         colors: [
@@ -21,7 +24,7 @@ enum RemoteTheme {
         endPoint: .bottom
     )
 
-    static let subtleRim = Color.white.opacity(0.08)
+    static let subtleRim = Color.white.opacity(0.06)
 }
 
 enum Haptics {
@@ -50,6 +53,43 @@ enum Haptics {
     }
 }
 
+/// Apple-style press: spring scale down, slight lift of the surface.
+struct AppleButtonStyle: ButtonStyle {
+    enum Shape { case circle, capsule, rounded(CGFloat) }
+
+    var shape: Shape = .circle
+    var fill: Color = RemoteTheme.surface
+    var pressedFill: Color = RemoteTheme.keyCapPressed
+    var rim: Bool = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(background(pressed: configuration.isPressed))
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+
+    @ViewBuilder
+    private func background(pressed: Bool) -> some View {
+        let color = pressed ? pressedFill : fill
+        switch shape {
+        case .circle:
+            Circle()
+                .fill(color)
+                .overlay(Circle().stroke(RemoteTheme.rimGradient, lineWidth: rim ? 0.5 : 0))
+        case .capsule:
+            Capsule()
+                .fill(color)
+                .overlay(Capsule().stroke(RemoteTheme.rimGradient, lineWidth: rim ? 0.5 : 0))
+        case .rounded(let r):
+            RoundedRectangle(cornerRadius: r, style: .continuous)
+                .fill(color)
+                .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).stroke(RemoteTheme.rimGradient, lineWidth: rim ? 0.5 : 0))
+        }
+    }
+}
+
+/// Kept for secondary sheets.
 struct TactileButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = 18
     var isCircle: Bool = false
@@ -64,35 +104,22 @@ struct TactileButtonStyle: ButtonStyle {
                     if isCircle {
                         Circle()
                             .fill(configuration.isPressed ? pressedColor : fillColor)
-                            .overlay(
-                                Circle()
-                                    .stroke(borderColor ?? Color.clear, lineWidth: borderColor == nil ? 0 : 1)
-                            )
-                            .overlay(
-                                Circle()
-                                    .stroke(RemoteTheme.rimGradient, lineWidth: 1)
-                            )
+                            .overlay(Circle().stroke(RemoteTheme.rimGradient, lineWidth: 0.5))
                     } else {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(configuration.isPressed ? pressedColor : fillColor)
                             .overlay(
                                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                    .stroke(borderColor ?? Color.clear, lineWidth: borderColor == nil ? 0 : 1)
+                                    .stroke(borderColor ?? Color.clear, lineWidth: borderColor == nil ? 0 : 0.5)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                    .stroke(RemoteTheme.rimGradient, lineWidth: 1)
+                                    .stroke(RemoteTheme.rimGradient, lineWidth: 0.5)
                             )
                     }
                 }
             )
-            .shadow(
-                color: Color.black.opacity(configuration.isPressed ? 0.15 : 0.42),
-                radius: configuration.isPressed ? 2 : 8,
-                x: 0,
-                y: configuration.isPressed ? 1 : 4
-            )
-            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-            .animation(.spring(response: 0.18, dampingFraction: 0.72), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }

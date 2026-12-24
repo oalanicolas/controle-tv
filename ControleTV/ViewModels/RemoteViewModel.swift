@@ -62,6 +62,7 @@ final class RemoteViewModel: ObservableObject {
         let demoCloudRemote = launchArgs.contains("--demo-cloud-remote")
         let demoUI = launchArgs.contains("--demo-ui")
             || launchArgs.contains("--demo-discovery")
+            || launchArgs.contains("--demo-lg")
             || launchArgs.contains("--demo-touchpad")
             || demoCloud
             || demoCloudRemote
@@ -71,9 +72,10 @@ final class RemoteViewModel: ObservableObject {
 
         if demoUI {
             store.loadDemoDevices()
+            if launchArgs.contains("--demo-lg") { if let lg = store.savedTVs.first(where: { $0.brand == .lg }) { store.select(lg) } }
             connectionState = .connected
             activeTransport = .localWiFi
-            volumeLevel = 28
+            volumeLevel = store.selectedTV?.brand == .lg ? 32 : 28
             if demoCloudRemote {
                 store.markDemoCloudLinked()
                 activeTransport = .cloud

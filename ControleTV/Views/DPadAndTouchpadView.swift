@@ -1,221 +1,177 @@
 import SwiftUI
 
-struct DPadAndTouchpadView: View {
-    let mode: NavigationInputMode
+/// Apple TV Remote style touch & click pad.
+/// - Tap near an edge: direction. Tap center: OK.
+/// - Swipe: direction (Samsung/LG) — or live pointer on LG when "Cursor" mode is on.
+struct AppleTouchPadView: View {
     let brand: TVBrand
     let onKey: (RemoteKey) -> Void
     let onMoveCursor: (Int, Int) -> Void
     let onClickCursor: () -> Void
 
-    @State private var lastDragLocation: CGPoint?
-    @State private var swipeAccumulated: CGSize = .zero
-    @State private var activeTouchPoint: CGPoint?
+    @State private var touchPoint: CGPoint?
+    @State private var lastDrag: CGPoint?
+    @State private var swipeAccum = CGSize.zero
+    @State private var swiped = false
+    @State private var cursorMode = false
+    @State private var highlight: RemoteKey?
 
     var body: some View {
-        Group {
-            if mode == .dpad {
-                circularDPad
-            } else {
-                touchpadSurface
-            }
-        }
-        .frame(height: 262)
-        .animation(.easeInOut(duration: 0.2), value: mode)
-    }
-
-    // MARK: - Circular Tactile D-Pad
-
-    private var circularDPad: some View {
-        ZStack {
-            // Outer anodized ring
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.135, green: 0.147, blue: 0.178),
-                            Color(red: 0.095, green: 0.103, blue: 0.125)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(width: 262, height: 262)
-                .overlay(
-                    Circle()
-                        .stroke(RemoteTheme.rimGradient, lineWidth: 1.2)
-                )
-                .shadow(color: .black.opacity(0.55), radius: 14, x: 0, y: 8)
-
-            // Directional buttons
-            VStack(spacing: 0) {
-                directionButton(symbol: "chevron.up", key: .up)
-                    .frame(width: 88, height: 60)
-                Spacer()
-                directionButton(symbol: "chevron.down", key: .down)
-                    .frame(width: 88, height: 60)
-            }
-            .frame(height: 252)
-
-            HStack(spacing: 0) {
-                directionButton(symbol: "chevron.left", key: .left)
-                    .frame(width: 60, height: 88)
-                Spacer()
-                directionButton(symbol: "chevron.right", key: .right)
-                    .frame(width: 60, height: 88)
-            }
-            .frame(width: 252)
-
-            // Center OK button
-            Button {
-                onKey(.enter)
-            } label: {
-                Text("OK")
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .tracking(0.8)
-                    .foregroundStyle(RemoteTheme.inkPrimary)
-                    .frame(width: 78, height: 78)
-            }
-            .buttonStyle(
-                TactileButtonStyle(
-                    isCircle: true,
-                    fillColor: Color(red: 0.165, green: 0.178, blue: 0.212),
-                    pressedColor: Color(red: 0.23, green: 0.25, blue: 0.295)
-                )
-            )
-            .accessibilityLabel("Confirmar")
-        }
-    }
-
-    private func directionButton(symbol: String, key: RemoteKey) -> some View {
-        Button {
-            onKey(key)
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(RemoteTheme.inkPrimary.opacity(0.88))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PlainDPadPressStyle())
-    }
-
-    // MARK: - Smooth Dark Touchpad
-
-    private var touchpadSurface: some View {
         GeometryReader { geo in
+            let size = geo.size
             ZStack {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: 38, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [
-                                Color(red: 0.115, green: 0.125, blue: 0.150),
-                                Color(red: 0.082, green: 0.088, blue: 0.106)
-                            ],
+                            colors: [RemoteTheme.padTop, RemoteTheme.padBottom],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 28, style: .continuous)
-                            .stroke(RemoteTheme.rimGradient, lineWidth: 1.2)
+                        RoundedRectangle(cornerRadius: 38, style: .continuous)
+                            .stroke(RemoteTheme.rimGradient, lineWidth: 0.5)
                     )
-                    .shadow(color: .black.opacity(0.5), radius: 12, x: 0, y: 6)
 
-                // Subtle tactile dot-grid texture
-                Canvas { context, size in
-                    let spacing: CGFloat = 18
-                    let cols = Int(size.width / spacing)
-                    let rows = Int(size.height / spacing)
-                    for r in 1..<rows {
-                        for c in 1..<cols {
-                            let pt = CGPoint(x: CGFloat(c) * spacing, y: CGFloat(r) * spacing)
-                            let rect = CGRect(x: pt.x - 0.75, y: pt.y - 0.75, width: 1.5, height: 1.5)
-                            context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.055)))
-                        }
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .allowsHitTesting(false)
+                // Directional markers
+                directionalMarkers(size: size)
 
-                if let pt = activeTouchPoint {
+                // Touch glow
+                if let p = touchPoint {
                     Circle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(width: 52, height: 52)
-                        .position(pt)
+                        .fill(
+                            RadialGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.0)],
+                                center: .center,
+                                startRadius: 0,
+                                endRadius: 70
+                            )
+                        )
+                        .frame(width: 140, height: 140)
+                        .position(p)
                         .allowsHitTesting(false)
+                        .transition(.opacity)
                 }
 
-                VStack(spacing: 6) {
-                    Image(systemName: brand == .lg ? "cursorarrow.motionlines" : "hand.draw")
-                        .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(RemoteTheme.inkSecondary.opacity(0.55))
-                    Text(brand == .lg
-                         ? "Deslize para mover o cursor · Toque para clicar"
-                         : "Deslize para navegar · Toque para OK")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(RemoteTheme.inkTertiary)
+                if brand == .lg {
+                    cursorToggle
+                        .position(x: size.width - 52, y: size.height - 28)
                 }
-                .allowsHitTesting(false)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        activeTouchPoint = value.location
-                        if brand == .lg {
-                            if let prev = lastDragLocation {
+                        if touchPoint == nil {
+                            swipeAccum = .zero
+                            swiped = false
+                        }
+                        touchPoint = value.location
+                        if cursorMode && brand == .lg {
+                            if let prev = lastDrag {
                                 let dx = Int((value.location.x - prev.x) * 2.2)
                                 let dy = Int((value.location.y - prev.y) * 2.2)
-                                if dx != 0 || dy != 0 {
-                                    onMoveCursor(dx, dy)
-                                }
+                                if dx != 0 || dy != 0 { onMoveCursor(dx, dy) }
                             }
-                            lastDragLocation = value.location
+                            lastDrag = value.location
+                        } else if let prev = lastDrag {
+                            swipeAccum.width += value.location.x - prev.x
+                            swipeAccum.height += value.location.y - prev.y
+                            lastDrag = value.location
+                            let threshold: CGFloat = 36
+                            if abs(swipeAccum.width) > abs(swipeAccum.height) {
+                                if swipeAccum.width > threshold { fire(.right); swipeAccum = .zero; swiped = true }
+                                else if swipeAccum.width < -threshold { fire(.left); swipeAccum = .zero; swiped = true }
+                            } else {
+                                if swipeAccum.height > threshold { fire(.down); swipeAccum = .zero; swiped = true }
+                                else if swipeAccum.height < -threshold { fire(.up); swipeAccum = .zero; swiped = true }
+                            }
                         } else {
-                            if let prev = lastDragLocation {
-                                swipeAccumulated.width += value.location.x - prev.x
-                                swipeAccumulated.height += value.location.y - prev.y
-                                let threshold: CGFloat = 34
-                                if abs(swipeAccumulated.width) > abs(swipeAccumulated.height) {
-                                    if swipeAccumulated.width > threshold {
-                                        onKey(.right)
-                                        swipeAccumulated = .zero
-                                    } else if swipeAccumulated.width < -threshold {
-                                        onKey(.left)
-                                        swipeAccumulated = .zero
-                                    }
-                                } else {
-                                    if swipeAccumulated.height > threshold {
-                                        onKey(.down)
-                                        swipeAccumulated = .zero
-                                    } else if swipeAccumulated.height < -threshold {
-                                        onKey(.up)
-                                        swipeAccumulated = .zero
-                                    }
-                                }
-                            }
-                            lastDragLocation = value.location
+                            lastDrag = value.location
                         }
                     }
                     .onEnded { value in
-                        let dist = hypot(value.translation.width, value.translation.height)
-                        if dist < 10 {
-                            onClickCursor()
+                        let distance = hypot(value.translation.width, value.translation.height)
+                        if !swiped && distance < 10 {
+                            if cursorMode && brand == .lg {
+                                onClickCursor()
+                            } else {
+                                fire(region(for: value.location, in: size))
+                            }
                         }
-                        lastDragLocation = nil
-                        swipeAccumulated = .zero
-                        activeTouchPoint = nil
+                        touchPoint = nil
+                        lastDrag = nil
+                        swipeAccum = .zero
+                        swiped = false
                     }
             )
         }
     }
-}
 
-private struct PlainDPadPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.86 : 1.0)
-            .opacity(configuration.isPressed ? 0.55 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    private func fire(_ key: RemoteKey) {
+        onKey(key)
+        withAnimation(.easeOut(duration: 0.08)) { highlight = key }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            withAnimation(.easeIn(duration: 0.2)) {
+                if highlight == key { highlight = nil }
+            }
+        }
+    }
+
+    /// Divides the pad into four triangular edge zones plus a central OK zone.
+    private func region(for point: CGPoint, in size: CGSize) -> RemoteKey {
+        let nx = (point.x / max(size.width, 1)) - 0.5
+        let ny = (point.y / max(size.height, 1)) - 0.5
+        if abs(nx) < 0.17 && abs(ny) < 0.2 { return .enter }
+        if abs(nx) > abs(ny) {
+            return nx < 0 ? .left : .right
+        }
+        return ny < 0 ? .up : .down
+    }
+
+    private func directionalMarkers(size: CGSize) -> some View {
+        let inset: CGFloat = 26
+        return ZStack {
+            marker(.up).position(x: size.width / 2, y: inset)
+            marker(.down).position(x: size.width / 2, y: size.height - inset)
+            marker(.left).position(x: inset, y: size.height / 2)
+            marker(.right).position(x: size.width - inset, y: size.height / 2)
+
+            // Center OK hint: faint concentric ring + dot
+            Circle()
+                .stroke(Color.white.opacity(highlight == .enter ? 0.4 : 0.11), lineWidth: 1)
+                .frame(width: 64, height: 64)
+            Circle()
+                .fill(Color.white.opacity(highlight == .enter ? 0.7 : 0.26))
+                .frame(width: 6, height: 6)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func marker(_ key: RemoteKey) -> some View {
+        Circle()
+            .fill(Color.white.opacity(highlight == key ? 0.9 : 0.30))
+            .frame(width: 5, height: 5)
+            .scaleEffect(highlight == key ? 1.8 : 1.0)
+    }
+
+    private var cursorToggle: some View {
+        Button {
+            Haptics.selection()
+            cursorMode.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: cursorMode ? "cursorarrow" : "hand.draw")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(cursorMode ? "Cursor" : "Deslize")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(Color.white.opacity(cursorMode ? 0.9 : 0.45))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(cursorMode ? 0.14 : 0.06)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Alternar cursor da LG")
     }
 }
