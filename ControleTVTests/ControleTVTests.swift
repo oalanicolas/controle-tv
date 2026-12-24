@@ -393,4 +393,51 @@ extension ControleTVTests {
         XCTAssertEqual(hello["type"] as? String, "hello")
         XCTAssertNotNil(hello["payload"] as? [String: Any])
     }
+
+    // MARK: - Widget & App Group Storage (v1.5)
+
+    func testTVStoreAppGroupMigrationAndCycle() {
+        let sourceSuite = "test.controletv.legacy.\(UUID().uuidString)"
+        let destSuite = "test.controletv.group.\(UUID().uuidString)"
+        let source = UserDefaults(suiteName: sourceSuite)!
+        let dest = UserDefaults(suiteName: destSuite)!
+        defer {
+            source.removePersistentDomain(forName: sourceSuite)
+            dest.removePersistentDomain(forName: destSuite)
+        }
+
+        let tv1 = TVDevice(name: "Sala", brand: .samsung, ipAddress: "192.168.1.42")
+        let tv2 = TVDevice(name: "Quarto", brand: .lg, ipAddress: "192.168.1.58")
+        let legacyStore = TVStore(defaults: source, migrateStandard: false)
+        legacyStore.upsert(tv1, select: true)
+        legacyStore.upsert(tv2, select: false)
+
+        TVStore.migrateIfNeeded(from: source, to: dest)
+        let migrated = TVStore(defaults: dest, migrateStandard: false)
+        XCTAssertEqual(migrated.savedTVs.count, 2)
+        XCTAssertEqual(migrated.selectedTV?.name, "Sala")
+
+        // Cycling switches Sala -> Quarto -> Sala
+        let next1 = migrated.cycleSelectedTV()
+        XCTAssertEqual(next1?.name, "Quarto")
+        XCTAssertEqual(migrated.selectedTV?.name, "Quarto")
+
+        let next2 = migrated.cycleSelectedTV()
+        XCTAssertEqual(next2?.name, "Sala")
+        XCTAssertEqual(migrated.selectedTV?.name, "Sala")
+    }
+
+    func testWidgetCommandRunnerLabelsAndActionFeedback() {
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .power), "Energia")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .volumeUp), "Vol +")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .volumeDown), "Vol −")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .mute), "Mudo")
+        XCTAssertEqual(WidgetCommandRunner.displayLabel(for: .playPause), "Play/Pause")
+
+        let suite = "test.controletv.widget.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        defer { d.removePersistentDomain(forName: suite) }
+        AppGroup.recordWidgetAction("Vol +", defaults: d)
+        XCTAssertEqual(AppGroup.recentWidgetAction(maxAge: 10, defaults: d), "Vol +")
+    }
 }

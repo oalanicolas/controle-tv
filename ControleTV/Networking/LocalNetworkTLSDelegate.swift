@@ -60,23 +60,49 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         SHA256.hash(data: certificateData).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func storedPin(for host: String, defaults: UserDefaults = .standard) -> String? {
+    private static func migratePinsIfNeeded(to destination: UserDefaults) {
+        guard destination !== UserDefaults.standard,
+              destination.dictionary(forKey: pinsKey) == nil,
+              let legacy = UserDefaults.standard.dictionary(forKey: pinsKey) as? [String: String],
+              !legacy.isEmpty else {
+            return
+        }
+        destination.set(legacy, forKey: pinsKey)
+    }
+
+    static func storedPin(for host: String, defaults: UserDefaults = AppGroup.defaults) -> String? {
         lock.lock(); defer { lock.unlock() }
+        migratePinsIfNeeded(to: defaults)
+        if defaults === AppGroup.defaults, let shared = AppGroup.loadSharedPins(), let fp = shared[host] {
+            return fp
+        }
         return (defaults.dictionary(forKey: pinsKey) as? [String: String])?[host]
     }
 
-    static func storePin(_ fingerprint: String, for host: String, defaults: UserDefaults = .standard) {
+    static func storePin(_ fingerprint: String, for host: String, defaults: UserDefaults = AppGroup.defaults) {
         lock.lock(); defer { lock.unlock() }
+        migratePinsIfNeeded(to: defaults)
         var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
         pins[host] = fingerprint
         defaults.set(pins, forKey: pinsKey)
+        if defaults === AppGroup.defaults {
+            var merged = AppGroup.loadSharedPins() ?? [:]
+            merged[host] = fingerprint
+            AppGroup.saveSharedPins(merged)
+        }
     }
 
-    static func resetPin(for host: String, defaults: UserDefaults = .standard) {
+    static func resetPin(for host: String, defaults: UserDefaults = AppGroup.defaults) {
         lock.lock(); defer { lock.unlock() }
+        migratePinsIfNeeded(to: defaults)
         var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
         pins.removeValue(forKey: host)
         defaults.set(pins, forKey: pinsKey)
+        if defaults === AppGroup.defaults {
+            var merged = AppGroup.loadSharedPins() ?? [:]
+            merged.removeValue(forKey: host)
+            AppGroup.saveSharedPins(merged)
+        }
     }
 
     static func leafFingerprint(of trust: SecTrust) -> String? {

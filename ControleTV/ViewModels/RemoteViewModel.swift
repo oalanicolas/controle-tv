@@ -31,8 +31,11 @@ final class RemoteViewModel: ObservableObject {
     @Published var installedApps: [TVInstalledApp] = []
     @Published var cloudPowerOn: Bool?
     @Published var certificateAlertHost: String?
+    @Published var isLockScreenActivityActive: Bool = false
+    @Published var showWidgetPreview: Bool = false
 
     let cloud: CloudAccounts
+    let liveActivity = LiveActivityManager()
     let demoCloudRemote: Bool
     private var localState: TVConnectionState = .disconnected
     private var localConnectStartedAt: Date?
@@ -60,7 +63,9 @@ final class RemoteViewModel: ObservableObject {
         self.discovery = discovery
         let demoCloud = launchArgs.contains("--demo-cloud")
         let demoCloudRemote = launchArgs.contains("--demo-cloud-remote")
+        let demoWidgetPreview = launchArgs.contains("--demo-widget-preview")
         let demoUI = launchArgs.contains("--demo-ui")
+            || demoWidgetPreview
             || launchArgs.contains("--demo-discovery")
             || launchArgs.contains("--demo-lg")
             || launchArgs.contains("--demo-touchpad")
@@ -97,6 +102,9 @@ final class RemoteViewModel: ObservableObject {
             }
             if launchArgs.contains("--demo-discovery") {
                 showDiscoverySheet = true
+            }
+            if demoWidgetPreview {
+                showWidgetPreview = true
             }
         } else if let tv = store.selectedTV {
             connect(to: tv)
@@ -180,6 +188,7 @@ final class RemoteViewModel: ObservableObject {
         }
         newController.onAppsUpdate = { [weak self] apps in
             self?.installedApps = apps
+            AppGroup.saveInstalledApps(apps, for: device.id)
         }
         newController.onTokenReceived = { [weak self] token in
             self?.store.updateToken(for: device.id, token: token)
@@ -573,6 +582,24 @@ final class RemoteViewModel: ObservableObject {
             return
         }
         controller?.clickCursor()
+    }
+
+    func toggleLockScreenControl() {
+        Haptics.light()
+        guard let tv = activeTV else {
+            showToast("Selecione uma TV primeiro")
+            return
+        }
+        let transport = activeTransport == .cloud ? "Nuvem" : "Wi-Fi"
+        if liveActivity.isActive {
+            liveActivity.stopAll()
+            isLockScreenActivityActive = false
+            showToast("Removido da Tela Bloqueada")
+        } else {
+            let started = liveActivity.start(for: tv, transportLabel: transport)
+            isLockScreenActivityActive = started
+            showToast(started ? "Fixado na Tela Bloqueada" : "Ative Atividades ao Vivo nos Ajustes")
+        }
     }
 
     func showToast(_ message: String) {

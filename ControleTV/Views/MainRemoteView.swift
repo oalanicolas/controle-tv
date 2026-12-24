@@ -5,6 +5,9 @@ struct MainRemoteView: View {
     @ObservedObject var store: TVStore
 
     var body: some View {
+        if viewModel.showWidgetPreview {
+            WidgetPreviewView()
+        } else {
         GeometryReader { proxy in
             let h = proxy.size.height
             let padHeight = min(215, max(190, h * 0.27))
@@ -106,6 +109,7 @@ struct MainRemoteView: View {
                 viewModel.switchInput(input)
             }
         }
+        }
     }
 
     private var showsBanner: Bool {
@@ -156,7 +160,7 @@ struct MainRemoteView: View {
                     .accessibilityLabel("Tipo de conexão")
                 }
             }
-            .padding(.horizontal, 56)
+            .padding(.horizontal, 92)
 
             HStack {
                 Button {
@@ -172,17 +176,37 @@ struct MainRemoteView: View {
 
                 Spacer()
 
-                Button {
-                    Haptics.light()
-                    viewModel.showKeyboardSheet = true
-                } label: {
-                    Image(systemName: "keyboard")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(RemoteTheme.inkPrimary)
-                        .frame(width: 40, height: 40)
+                HStack(spacing: 8) {
+                    Button {
+                        viewModel.toggleLockScreenControl()
+                    } label: {
+                        Image(systemName: viewModel.isLockScreenActivityActive ? "lock.fill" : "lock")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(viewModel.isLockScreenActivityActive ? Color.black : RemoteTheme.inkPrimary)
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(
+                        AppleButtonStyle(
+                            shape: .circle,
+                            fill: viewModel.isLockScreenActivityActive ? Color.white.opacity(0.92) : RemoteTheme.surface,
+                            pressedFill: viewModel.isLockScreenActivityActive ? Color.white.opacity(0.75) : RemoteTheme.keyCapPressed,
+                            material: !viewModel.isLockScreenActivityActive
+                        )
+                    )
+                    .accessibilityLabel("Fixar na Tela Bloqueada")
+
+                    Button {
+                        Haptics.light()
+                        viewModel.showKeyboardSheet = true
+                    } label: {
+                        Image(systemName: "keyboard")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(RemoteTheme.inkPrimary)
+                            .frame(width: 38, height: 38)
+                    }
+                    .buttonStyle(AppleButtonStyle(shape: .circle, material: true))
+                    .accessibilityLabel("Teclado")
                 }
-                .buttonStyle(AppleButtonStyle(shape: .circle, material: true))
-                .accessibilityLabel("Teclado")
             }
         }
         .frame(height: 48)

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 @MainActor
 final class TVStore: ObservableObject {
@@ -6,12 +9,32 @@ final class TVStore: ObservableObject {
     @Published var selectedTVId: UUID?
 
     private let defaults: UserDefaults
-    private let savedTVsKey = "com.alanicolas.controletv.savedTVs.v1"
-    private let selectedTVKey = "com.alanicolas.controletv.selectedTVId.v1"
+    private let useSharedMirror: Bool
+    static let savedTVsKey = "com.alanicolas.controletv.savedTVs.v1"
+    static let selectedTVKey = "com.alanicolas.controletv.selectedTVId.v1"
+    private let savedTVsKey = TVStore.savedTVsKey
+    private let selectedTVKey = TVStore.selectedTVKey
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = AppGroup.defaults, migrateStandard: Bool = true) {
         self.defaults = defaults
+        self.useSharedMirror = migrateStandard
+        if migrateStandard && defaults !== UserDefaults.standard {
+            Self.migrateIfNeeded(from: .standard, to: defaults)
+        }
         load()
+    }
+
+    /// One-time migration of saved TVs and selection from standard UserDefaults into the App Group container.
+    static func migrateIfNeeded(from source: UserDefaults, to destination: UserDefaults) {
+        guard destination.data(forKey: savedTVsKey) == nil,
+              let legacyData = source.data(forKey: savedTVsKey) else {
+            return
+        }
+        destination.set(legacyData, forKey: savedTVsKey)
+        if destination.string(forKey: selectedTVKey) == nil,
+           let legacySelected = source.string(forKey: selectedTVKey) {
+            destination.set(legacySelected, forKey: selectedTVKey)
+        }
     }
 
     var selectedTV: TVDevice? {
@@ -117,6 +140,22 @@ final class TVStore: ObservableObject {
         }
     }
 
+    /// Cycles the active TV to the next saved TV (used by interactive widgets).
+    @discardableResult
+    func cycleSelectedTV() -> TVDevice? {
+        guard !savedTVs.isEmpty else { return nil }
+        if savedTVs.count == 1 {
+            selectedTVId = savedTVs[0].id
+            persist()
+            return savedTVs[0]
+        }
+        let currentIdx = savedTVs.firstIndex(where: { $0.id == selectedTVId }) ?? 0
+        let next = savedTVs[(currentIdx + 1) % savedTVs.count]
+        selectedTVId = next.id
+        persist()
+        return next
+    }
+
     func loadDemoDevices() {
         let samsung = TVDevice(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111111") ?? UUID(),
@@ -143,6 +182,11 @@ final class TVStore: ObservableObject {
     }
 
     private func load() {
+        if useSharedMirror, let shared = AppGroup.loadSharedTVState(), !shared.savedTVs.isEmpty {
+            savedTVs = shared.savedTVs
+            selectedTVId = shared.selectedTVId ?? shared.savedTVs.first?.id
+            return
+        }
         if let data = defaults.data(forKey: savedTVsKey),
            let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
             savedTVs = decoded
@@ -150,6 +194,9 @@ final class TVStore: ObservableObject {
         if let idStr = defaults.string(forKey: selectedTVKey),
            let uuid = UUID(uuidString: idStr) {
             selectedTVId = uuid
+        }
+        if useSharedMirror && !savedTVs.isEmpty {
+            AppGroup.saveSharedTVState(savedTVs: savedTVs, selectedTVId: selectedTVId)
         }
     }
 
@@ -162,6 +209,12 @@ final class TVStore: ObservableObject {
         } else {
             defaults.removeObject(forKey: selectedTVKey)
         }
+        if useSharedMirror {
+            AppGroup.saveSharedTVState(savedTVs: savedTVs, selectedTVId: selectedTVId)
+        }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 }
 
