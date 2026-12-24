@@ -9,10 +9,18 @@ extension Notification.Name {
 
 /// Trust-On-First-Use pinning for self-signed TV certificates (Samsung :8002, LG :3001).
 /// Only private LAN IPv4 hosts are eligible. On first connection the leaf certificate SHA-256
-/// is stored; later connections must present the same certificate, otherwise the connection is rejected.
+/// is held for the attempt and stored only after the TV accepts the pairing (`commitPin`); later
+/// connections must present the same certificate, otherwise the connection is rejected.
 final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     static let pinsKey = "com.alanicolas.controletv.tofuPins.v1"
     private static let lock = NSLock()
+
+    /// Identifies the TV the certificate belongs to. Not the IP: the router may hand that to another device.
+    private let pinKey: String
+
+    init(pinKey: String) {
+        self.pinKey = pinKey
+    }
 
     static func isPrivateLANIPv4(_ host: String) -> Bool {
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
@@ -60,49 +68,78 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         SHA256.hash(data: certificateData).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func migratePinsIfNeeded(to destination: UserDefaults) {
-        guard destination !== UserDefaults.standard,
-              destination.dictionary(forKey: pinsKey) == nil,
-              let legacy = UserDefaults.standard.dictionary(forKey: pinsKey) as? [String: String],
-              !legacy.isEmpty else {
-            return
-        }
-        destination.set(legacy, forKey: pinsKey)
+    /// `nil` is the store shared with the widgets: the Keychain copy when available, else this process's own.
+    private static func loadPins(_ defaults: UserDefaults?) -> [String: String] {
+        func pins(_ source: UserDefaults) -> [String: String]? { source.dictionary(forKey: pinsKey) as? [String: String] }
+        if let defaults { return pins(defaults) ?? [:] }
+        return AppGroup.loadSharedPins() ?? pins(AppGroup.defaults) ?? pins(.standard) ?? [:]
     }
 
-    static func storedPin(for host: String, defaults: UserDefaults = AppGroup.defaults) -> String? {
-        lock.lock(); defer { lock.unlock() }
-        migratePinsIfNeeded(to: defaults)
-        if defaults === AppGroup.defaults, let shared = AppGroup.loadSharedPins(), let fp = shared[host] {
-            return fp
-        }
-        return (defaults.dictionary(forKey: pinsKey) as? [String: String])?[host]
+    private static func savePins(_ pins: [String: String], _ defaults: UserDefaults?) {
+        (defaults ?? AppGroup.defaults).set(pins, forKey: pinsKey)
+        if defaults == nil { AppGroup.saveSharedPins(pins) }
     }
 
-    static func storePin(_ fingerprint: String, for host: String, defaults: UserDefaults = AppGroup.defaults) {
+    static func storedPin(for key: String, defaults: UserDefaults? = nil) -> String? {
         lock.lock(); defer { lock.unlock() }
-        migratePinsIfNeeded(to: defaults)
-        var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
-        pins[host] = fingerprint
-        defaults.set(pins, forKey: pinsKey)
-        if defaults === AppGroup.defaults {
-            var merged = AppGroup.loadSharedPins() ?? [:]
-            merged[host] = fingerprint
-            AppGroup.saveSharedPins(merged)
-        }
+        return loadPins(defaults)[key]
     }
 
-    static func resetPin(for host: String, defaults: UserDefaults = AppGroup.defaults) {
+    static func storePin(_ fingerprint: String, for key: String, defaults: UserDefaults? = nil) {
         lock.lock(); defer { lock.unlock() }
-        migratePinsIfNeeded(to: defaults)
-        var pins = (defaults.dictionary(forKey: pinsKey) as? [String: String]) ?? [:]
-        pins.removeValue(forKey: host)
-        defaults.set(pins, forKey: pinsKey)
-        if defaults === AppGroup.defaults {
-            var merged = AppGroup.loadSharedPins() ?? [:]
-            merged.removeValue(forKey: host)
-            AppGroup.saveSharedPins(merged)
+        var pins = loadPins(defaults)
+        pins[key] = fingerprint
+        savePins(pins, defaults)
+    }
+
+    static func resetPin(for key: String, defaults: UserDefaults? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        var pins = loadPins(defaults)
+        pins.removeValue(forKey: key)
+        savePins(pins, defaults)
+    }
+
+    /// Plain ws:// is only for older TVs that never completed a TLS session. Once a certificate is pinned,
+    /// or the TV already answered on this attempt, falling back would expose the pairing key.
+    static func allowsInsecureFallback(storedPin: String?, receivedMessage: Bool) -> Bool {
+        (storedPin ?? "").isEmpty && !receivedMessage
+    }
+
+    /// Up to v1.1 pins were stored by IP address. Moves them to the TV saved with that address.
+    static func migrateHostPins(to tvs: [(key: String, host: String)], defaults: UserDefaults? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        var pins = loadPins(defaults)
+        let hostPins = pins.filter { isPrivateLANIPv4($0.key) }
+        guard !hostPins.isEmpty else { return }
+        for tv in tvs where pins[tv.key] == nil {
+            if let pin = hostPins[tv.host] { pins[tv.key] = pin }
         }
+        hostPins.keys.forEach { pins.removeValue(forKey: $0) }
+        savePins(pins, defaults)
+    }
+
+    /// Certificate seen on a first connection, waiting for the TV to accept the pairing.
+    private var pendingPin: String?
+
+    func commitPin() {
+        Self.lock.lock()
+        let pending = pendingPin
+        pendingPin = nil
+        Self.lock.unlock()
+        if let pending { Self.storePin(pending, for: pinKey) }
+    }
+
+    /// Returns false when a different certificate shows up within the same first-use attempt.
+    private func holdPin(_ fingerprint: String) -> Bool {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        if let pendingPin { return pendingPin == fingerprint }
+        pendingPin = fingerprint
+        return true
+    }
+
+    func discardPendingPin() {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        pendingPin = nil
     }
 
     static func leafFingerprint(of trust: SecTrust) -> String? {
@@ -112,17 +149,17 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
         return fingerprint(of: data)
     }
 
-    /// Hosts whose last TLS handshake was rejected because the pinned certificate changed.
-    private static var rejectedHosts = Set<String>()
+    /// TVs whose last TLS handshake was rejected because the pinned certificate changed.
+    private static var rejectedKeys = Set<String>()
 
-    static func consumeRejection(for host: String) -> Bool {
+    static func consumeRejection(for key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return rejectedHosts.remove(host) != nil
+        return rejectedKeys.remove(key) != nil
     }
 
-    private static func markRejected(_ host: String) {
+    private static func markRejected(_ key: String) {
         lock.lock(); defer { lock.unlock() }
-        rejectedHosts.insert(host)
+        rejectedKeys.insert(key)
     }
 
     func urlSession(
@@ -136,19 +173,22 @@ final class LocalNetworkTLSDelegate: NSObject, URLSessionDelegate, @unchecked Se
            let trust = space.serverTrust {
             let host = space.host
             guard let presented = Self.leafFingerprint(of: trust) else {
-                completionHandler(.useCredential, URLCredential(trust: trust))
+                completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
-            switch Self.decide(stored: Self.storedPin(for: host), presented: presented) {
+            switch Self.decide(stored: Self.storedPin(for: pinKey), presented: presented) {
             case .firstUse:
-                Self.storePin(presented, for: host)
-                completionHandler(.useCredential, URLCredential(trust: trust))
+                if holdPin(presented) {
+                    completionHandler(.useCredential, URLCredential(trust: trust))
+                } else {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                }
             case .match:
                 completionHandler(.useCredential, URLCredential(trust: trust))
             case .mismatch:
-                Self.markRejected(host)
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .tvCertificateChanged, object: nil, userInfo: ["host": host])
+                Self.markRejected(pinKey)
+                DispatchQueue.main.async { [pinKey] in
+                    NotificationCenter.default.post(name: .tvCertificateChanged, object: nil, userInfo: ["host": host, "tv": pinKey])
                 }
                 completionHandler(.cancelAuthenticationChallenge, nil)
             }

@@ -111,6 +111,12 @@ enum AppGroup {
         var timestamp: TimeInterval
     }
 
+    /// Last play/pause sent by a widget, for TVs that do not report what is playing.
+    static var widgetPaused: Bool {
+        get { defaults.bool(forKey: "com.alanicolas.controletv.widget.paused") }
+        set { defaults.set(newValue, forKey: "com.alanicolas.controletv.widget.paused") }
+    }
+
     static func recordWidgetAction(_ label: String, defaults: UserDefaults = AppGroup.defaults) {
         let now = Date().timeIntervalSince1970
         defaults.set(label, forKey: lastActionKey)

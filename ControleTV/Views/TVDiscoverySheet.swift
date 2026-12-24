@@ -14,8 +14,8 @@ struct TVDiscoverySheet: View {
                 TVDevice(name: "Escritório · LG OLED", brand: .lg, ipAddress: "192.168.1.73", macAddress: "11:22:33:77:88:99", modelName: "OLED48C4PSA")
             ]
         }
-        let savedIPs = Set(store.savedTVs.map(\.ipAddress))
-        return discovery.discoveredTVs.filter { !savedIPs.contains($0.ipAddress) }
+        // A saved TV found at a new address is listed under "Minhas TVs", which updates by itself.
+        return discovery.discoveredTVs.filter { store.savedTV(matching: $0) == nil }
     }
 
     var body: some View {
@@ -106,6 +106,7 @@ struct TVDiscoverySheet: View {
                     pulseScale = 1.25
                 }
             }
+            .onReceive(discovery.$discoveredTVs) { viewModel.updateSavedAddresses(from: $0) }
             .onDisappear {
                 if !viewModel.isDemoMode {
                     discovery.stopScan()

@@ -95,6 +95,9 @@ struct TVDevice: Identifiable, Codable, Equatable, Hashable, Sendable {
     var lastConnected: Date?
     var cloudDeviceId: String?
     var cloudProvider: TVCloudProvider?
+    /// Identifier the TV announces on the network. Only used to find it again after an IP change;
+    /// anyone can announce it, so trust comes from the pinned certificate.
+    var networkId: String?
 
     init(
         id: UUID = UUID(),
@@ -106,7 +109,8 @@ struct TVDevice: Identifiable, Codable, Equatable, Hashable, Sendable {
         authToken: String? = nil,
         lastConnected: Date? = nil,
         cloudDeviceId: String? = nil,
-        cloudProvider: TVCloudProvider? = nil
+        cloudProvider: TVCloudProvider? = nil,
+        networkId: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -118,6 +122,7 @@ struct TVDevice: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.lastConnected = lastConnected
         self.cloudDeviceId = cloudDeviceId
         self.cloudProvider = cloudProvider
+        self.networkId = networkId
     }
 
     var hasLocalAddress: Bool {
@@ -136,7 +141,7 @@ struct TVDevice: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, brand, ipAddress, macAddress, modelName, authToken, lastConnected, cloudDeviceId, cloudProvider
+        case id, name, brand, ipAddress, macAddress, modelName, authToken, lastConnected, cloudDeviceId, cloudProvider, networkId
     }
 
     /// Backward compatible: v1.0 entries have no cloud fields, and cloud-only TVs may have no IP.
@@ -152,6 +157,16 @@ struct TVDevice: Identifiable, Codable, Equatable, Hashable, Sendable {
         lastConnected = try c.decodeIfPresent(Date.self, forKey: .lastConnected)
         cloudDeviceId = try c.decodeIfPresent(String.self, forKey: .cloudDeviceId)
         cloudProvider = try? c.decodeIfPresent(TVCloudProvider.self, forKey: .cloudProvider)
+        networkId = try c.decodeIfPresent(String.self, forKey: .networkId)
+    }
+
+    /// Whether both entries are the same physical TV, by network identifier or MAC. Nil when it cannot be told.
+    func isSameTV(as other: TVDevice) -> Bool? {
+        guard brand == other.brand else { return false }
+        if let mine = networkId, let theirs = other.networkId { return mine == theirs }
+        if let mine = macAddress.flatMap(WakeOnLAN.parseMAC), let theirs = other.macAddress.flatMap(WakeOnLAN.parseMAC),
+           mine == theirs { return true }
+        return nil
     }
 }
 

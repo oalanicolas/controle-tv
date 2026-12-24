@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROJECT_DIR="${1:-$HOME/Code/Apps/ControleTV}"
-SIM_NAME="iPhone 18 Pro"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DEVICE_ID="${DEVICE_ID:-${1:-}}"
+# Uses SIM_NAME if given, otherwise the first iPhone simulator installed.
+SIM_NAME="${SIM_NAME:-$(xcrun simctl list devices available | sed -nE 's/^ +(iPhone.*) \([0-9A-F-]{36}\).*/\1/p' | head -n 1)}"
+[ -n "$SIM_NAME" ] || { echo "Nenhum simulador de iPhone instalado."; exit 1; }
 BUNDLE_ID="com.alanicolas.controletv"
 SCREENS_DIR="$PROJECT_DIR/.screens"
 
@@ -11,7 +13,11 @@ cd "$PROJECT_DIR"
 mkdir -p "$SCREENS_DIR"
 
 echo "=== 1. Generating Xcode project with xcodegen ==="
-xcodegen generate
+if command -v xcodegen >/dev/null; then
+  xcodegen generate
+else
+  echo "xcodegen não instalado: usando o ControleTV.xcodeproj do repositório."
+fi
 
 echo "=== 2. Running unit tests on Simulator ($SIM_NAME) ==="
 caffeinate -dims xcodebuild test \
@@ -21,7 +27,7 @@ caffeinate -dims xcodebuild test \
   -derivedDataPath "$PROJECT_DIR/.derived"
 
 echo "=== 3. Capturing Simulator screenshots ==="
-SIM_UDID=$(xcrun simctl list devices available | grep "$SIM_NAME" | head -n 1 | grep -Eo '[0-9A-F-]{36}')
+SIM_UDID=$(xcrun simctl list devices available | grep -F "$SIM_NAME (" | head -n 1 | grep -Eo '[0-9A-F-]{36}')
 xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
 APP_SIM_PATH="$PROJECT_DIR/.derived/Build/Products/Debug-iphonesimulator/ControleTV.app"
 xcrun simctl install "$SIM_UDID" "$APP_SIM_PATH"

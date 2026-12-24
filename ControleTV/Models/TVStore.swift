@@ -9,27 +9,29 @@ final class TVStore: ObservableObject {
     @Published var selectedTVId: UUID?
 
     private let defaults: UserDefaults
-    private let useSharedMirror: Bool
+    /// True for the real store, which the widgets also read through the shared Keychain.
+    private let isShared: Bool
     static let savedTVsKey = "com.alanicolas.controletv.savedTVs.v1"
     static let selectedTVKey = "com.alanicolas.controletv.selectedTVId.v1"
     private let savedTVsKey = TVStore.savedTVsKey
     private let selectedTVKey = TVStore.selectedTVKey
 
-    init(defaults: UserDefaults = AppGroup.defaults, migrateStandard: Bool = true) {
-        self.defaults = defaults
-        self.useSharedMirror = migrateStandard
-        if migrateStandard && defaults !== UserDefaults.standard {
-            Self.migrateIfNeeded(from: .standard, to: defaults)
-        }
+    private let tokens: TVTokenStore
+    /// TVs whose v1.1 token could not be moved to the Keychain yet; retried on the next launch.
+    private var unmigratedTokenIds = Set<UUID>()
+
+    init(defaults: UserDefaults? = nil, tokens: TVTokenStore = KeychainTVTokenStore(), migrateStandard: Bool = true) {
+        self.isShared = defaults == nil
+        self.defaults = defaults ?? AppGroup.defaults
+        self.tokens = tokens
+        if isShared && migrateStandard { Self.migrateIfNeeded(from: .standard, to: self.defaults) }
         load()
     }
 
     /// One-time migration of saved TVs and selection from standard UserDefaults into the App Group container.
     static func migrateIfNeeded(from source: UserDefaults, to destination: UserDefaults) {
         guard destination.data(forKey: savedTVsKey) == nil,
-              let legacyData = source.data(forKey: savedTVsKey) else {
-            return
-        }
+              let legacyData = source.data(forKey: savedTVsKey) else { return }
         destination.set(legacyData, forKey: savedTVsKey)
         if destination.string(forKey: selectedTVKey) == nil,
            let legacySelected = source.string(forKey: selectedTVKey) {
@@ -37,20 +39,19 @@ final class TVStore: ObservableObject {
         }
     }
 
+    private var pinDefaults: UserDefaults? { isShared ? nil : defaults }
+
     var selectedTV: TVDevice? {
         guard let selectedTVId else { return savedTVs.first }
         return savedTVs.first(where: { $0.id == selectedTVId }) ?? savedTVs.first
     }
 
     func upsert(_ device: TVDevice, select: Bool = false) {
-        if let idx = savedTVs.firstIndex(where: { existing in
-            if existing.id == device.id { return true }
-            if device.hasLocalAddress && existing.ipAddress == device.ipAddress { return true }
-            if let cid = device.cloudDeviceId, !cid.isEmpty, existing.cloudDeviceId == cid { return true }
-            return false
-        }) {
+        if let idx = savedIndex(matching: device) {
             var existing = savedTVs[idx]
-            existing.name = device.name
+            // Keep the name the user gave when the same TV shows up again in a scan.
+            if existing.id == device.id { existing.name = device.name }
+            if let networkId = device.networkId { existing.networkId = networkId }
             existing.brand = device.brand
             if device.hasLocalAddress {
                 existing.ipAddress = device.ipAddress
@@ -67,6 +68,7 @@ final class TVStore: ObservableObject {
             }
             if let token = device.authToken, !token.isEmpty {
                 existing.authToken = token
+                saveToken(token, for: existing.id)
             }
             if let last = device.lastConnected {
                 existing.lastConnected = last
@@ -77,6 +79,9 @@ final class TVStore: ObservableObject {
             }
         } else {
             savedTVs.append(device)
+            if let token = device.authToken, !token.isEmpty {
+                saveToken(token, for: device.id)
+            }
             if select || selectedTVId == nil {
                 selectedTVId = device.id
             }
@@ -84,9 +89,36 @@ final class TVStore: ObservableObject {
         persist()
     }
 
+    /// Finds the saved entry for a TV, preferring its identity over the IP address, which can be reassigned.
+    private func savedIndex(matching device: TVDevice) -> Int? {
+        if let idx = savedTVs.firstIndex(where: { $0.id == device.id }) { return idx }
+        if let cid = device.cloudDeviceId, !cid.isEmpty,
+           let idx = savedTVs.firstIndex(where: { $0.cloudDeviceId == cid }) { return idx }
+        if let idx = savedTVs.firstIndex(where: { $0.isSameTV(as: device) == true }) { return idx }
+        guard device.hasLocalAddress else { return nil }
+        return savedTVs.firstIndex { $0.ipAddress == device.ipAddress && $0.isSameTV(as: device) == nil }
+    }
+
+    func savedTV(matching device: TVDevice) -> TVDevice? {
+        savedIndex(matching: device).map { savedTVs[$0] }
+    }
+
+    func updateAddress(for deviceId: UUID, ip: String) {
+        guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }) else { return }
+        savedTVs[idx].ipAddress = ip
+        persist()
+    }
+
+    func fillNetworkId(for deviceId: UUID, networkId: String) {
+        guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }), savedTVs[idx].networkId == nil else { return }
+        savedTVs[idx].networkId = networkId
+        persist()
+    }
+
     func updateToken(for deviceId: UUID, token: String) {
         guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }) else { return }
         savedTVs[idx].authToken = token
+        saveToken(token, for: deviceId)
         savedTVs[idx].lastConnected = Date()
         persist()
     }
@@ -94,7 +126,25 @@ final class TVStore: ObservableObject {
     func clearToken(for deviceId: UUID) {
         guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }) else { return }
         savedTVs[idx].authToken = nil
+        removeToken(for: deviceId)
         persist()
+    }
+
+    /// Fills in the MAC address reported by the TV, without replacing one typed by the user.
+    func fillMACAddress(for deviceId: UUID, mac: String) {
+        guard let idx = savedTVs.firstIndex(where: { $0.id == deviceId }),
+              (savedTVs[idx].macAddress ?? "").isEmpty else { return }
+        savedTVs[idx].macAddress = mac
+        persist()
+    }
+
+    private func saveToken(_ token: String, for id: UUID) {
+        if tokens.save(token, for: id) { unmigratedTokenIds.remove(id) }
+    }
+
+    private func removeToken(for id: UUID) {
+        tokens.delete(for: id)
+        unmigratedTokenIds.remove(id)
     }
 
     func markDemoCloudLinked() {
@@ -118,6 +168,13 @@ final class TVStore: ObservableObject {
         if !trimmedIP.isEmpty {
             savedTVs[idx].ipAddress = trimmedIP
         }
+        if savedTVs[idx].brand != brand {
+            // A different brand is a different TV: its key, certificate and identity do not apply.
+            savedTVs[idx].authToken = nil
+            savedTVs[idx].networkId = nil
+            removeToken(for: id)
+            LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: pinDefaults)
+        }
         savedTVs[idx].brand = brand
         savedTVs[idx].macAddress = (trimmedMAC?.isEmpty ?? true) ? nil : trimmedMAC
         persist()
@@ -125,6 +182,8 @@ final class TVStore: ObservableObject {
 
     func delete(id: UUID) {
         savedTVs.removeAll(where: { $0.id == id })
+        removeToken(for: id)
+        LocalNetworkTLSDelegate.resetPin(for: id.uuidString, defaults: pinDefaults)
         if selectedTVId == id {
             selectedTVId = savedTVs.first?.id
         }
@@ -144,16 +203,21 @@ final class TVStore: ObservableObject {
     @discardableResult
     func cycleSelectedTV() -> TVDevice? {
         guard !savedTVs.isEmpty else { return nil }
-        if savedTVs.count == 1 {
-            selectedTVId = savedTVs[0].id
-            persist()
-            return savedTVs[0]
-        }
-        let currentIdx = savedTVs.firstIndex(where: { $0.id == selectedTVId }) ?? 0
-        let next = savedTVs[(currentIdx + 1) % savedTVs.count]
+        let current = savedTVs.firstIndex(where: { $0.id == selectedTVId }) ?? 0
+        let next = savedTVs[(current + 1) % savedTVs.count]
         selectedTVId = next.id
         persist()
         return next
+    }
+
+    /// Picks up a TV change made from a widget while the app was in the background.
+    /// Returns true when the selected TV changed.
+    func adoptWidgetSelection() -> Bool {
+        guard isShared, let id = AppGroup.loadSharedTVState()?.selectedTVId, id != selectedTV?.id,
+              savedTVs.contains(where: { $0.id == id }) else { return false }
+        selectedTVId = id
+        persist()
+        return true
     }
 
     func loadDemoDevices() {
@@ -182,26 +246,48 @@ final class TVStore: ObservableObject {
     }
 
     private func load() {
-        if useSharedMirror, let shared = AppGroup.loadSharedTVState(), !shared.savedTVs.isEmpty {
+        let shared = isShared ? AppGroup.loadSharedTVState() : nil
+        if let shared, !shared.savedTVs.isEmpty {
             savedTVs = shared.savedTVs
             selectedTVId = shared.selectedTVId ?? shared.savedTVs.first?.id
-            return
+        } else {
+            if let data = defaults.data(forKey: savedTVsKey),
+               let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
+                savedTVs = decoded
+            }
+            selectedTVId = defaults.string(forKey: selectedTVKey).flatMap(UUID.init(uuidString:))
         }
-        if let data = defaults.data(forKey: savedTVsKey),
-           let decoded = try? JSONDecoder().decode([TVDevice].self, from: data) {
-            savedTVs = decoded
+        guard !savedTVs.isEmpty else { return }
+        restoreTokens()
+        LocalNetworkTLSDelegate.migrateHostPins(
+            to: savedTVs.map { ($0.id.uuidString, $0.ipAddress) }, defaults: pinDefaults
+        )
+        if isShared && shared == nil { persist() }
+    }
+
+    /// Reads credentials from the Keychain, moving the ones v1.1 kept in UserDefaults.
+    private func restoreTokens() {
+        var foundLegacyToken = false
+        for idx in savedTVs.indices {
+            let id = savedTVs[idx].id
+            if let legacy = savedTVs[idx].authToken, !legacy.isEmpty {
+                foundLegacyToken = true
+                if !tokens.save(legacy, for: id) { unmigratedTokenIds.insert(id) }
+            } else {
+                savedTVs[idx].authToken = tokens.token(for: id)
+            }
         }
-        if let idStr = defaults.string(forKey: selectedTVKey),
-           let uuid = UUID(uuidString: idStr) {
-            selectedTVId = uuid
-        }
-        if useSharedMirror && !savedTVs.isEmpty {
-            AppGroup.saveSharedTVState(savedTVs: savedTVs, selectedTVId: selectedTVId)
-        }
+        if foundLegacyToken { persist() }
     }
 
     func persist() {
-        if let data = try? JSONEncoder().encode(savedTVs) {
+        let sanitized = savedTVs.map { tv -> TVDevice in
+            guard !unmigratedTokenIds.contains(tv.id) else { return tv }
+            var copy = tv
+            copy.authToken = nil
+            return copy
+        }
+        if let data = try? JSONEncoder().encode(sanitized) {
             defaults.set(data, forKey: savedTVsKey)
         }
         if let selectedTVId {
@@ -209,9 +295,8 @@ final class TVStore: ObservableObject {
         } else {
             defaults.removeObject(forKey: selectedTVKey)
         }
-        if useSharedMirror {
-            AppGroup.saveSharedTVState(savedTVs: savedTVs, selectedTVId: selectedTVId)
-        }
+        guard isShared else { return }
+        AppGroup.saveSharedTVState(savedTVs: sanitized, selectedTVId: selectedTVId)
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif
@@ -254,6 +339,7 @@ extension TVStore {
         }
         let removed = Set(savedTVs.filter { !$0.hasLocalAddress && !$0.hasCloudLink }.map(\.id))
         savedTVs.removeAll { removed.contains($0.id) }
+        removed.forEach { removeToken(for: $0) }
         if let sel = selectedTVId, removed.contains(sel) { selectedTVId = savedTVs.first?.id }
         persist()
     }

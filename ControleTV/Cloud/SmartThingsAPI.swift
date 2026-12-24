@@ -19,6 +19,7 @@ struct CloudTVStatus: Equatable, Sendable {
 
 enum CloudError: LocalizedError, Equatable {
     case unauthorized
+    case expiredToken
     case http(Int, String?)
     case network(String)
     case unsupported
@@ -26,6 +27,7 @@ enum CloudError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .unauthorized: return "Token inválido ou expirado."
+        case .expiredToken: return "Login do SmartThings vencido. Abra Contas na Nuvem."
         case .http(let code, let msg): return msg.map { "Erro \(code): \($0)" } ?? "Erro \(code) na nuvem."
         case .network: return "Sem conexão com a internet."
         case .unsupported: return "Esse comando precisa do Wi-Fi local"

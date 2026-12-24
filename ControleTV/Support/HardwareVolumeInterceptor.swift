@@ -35,7 +35,9 @@ final class HardwareVolumeInterceptor: ObservableObject {
     private var observation: NSKeyValueObservation?
     private var volumeView: MPVolumeView?
     private var originalVolume: Float?
-    private var ignoreUntil: Date = .distantPast
+    /// The restore is asynchronous: reactivating right after it would read the parked level as the user's volume.
+    private var lastRestore: (volume: Float, date: Date)?
+    private var lastObserved: Float = HardwareVolumeLogic.neutral
     private(set) var isActive = false
 
     init() {
@@ -74,7 +76,12 @@ final class HardwareVolumeInterceptor: ObservableObject {
             window.addSubview(view)
         }
 
-        originalVolume = session.outputVolume
+        if let lastRestore, Date().timeIntervalSince(lastRestore.date) < 1 {
+            originalVolume = lastRestore.volume
+        } else {
+            originalVolume = session.outputVolume
+        }
+        lastObserved = session.outputVolume
         isActive = true
 
         // Park at neutral shortly after the view is attached so the slider exists.
@@ -91,7 +98,7 @@ final class HardwareVolumeInterceptor: ObservableObject {
         observation?.invalidate()
         observation = nil
         if let original = originalVolume {
-            ignoreUntil = Date().addingTimeInterval(0.3)
+            lastRestore = (original, Date())
             setSystemVolume(original)
         }
         originalVolume = nil
@@ -115,15 +122,16 @@ final class HardwareVolumeInterceptor: ObservableObject {
 
     private func handleVolumeChange(_ value: Float) {
         guard isActive else { return }
-        if Date() < ignoreUntil { return }
-        let dir = HardwareVolumeLogic.direction(observed: value, neutral: HardwareVolumeLogic.neutral)
+        // Parking reports exactly the neutral level, so quick presses need no time window to tell them apart.
+        let reference = slider == nil ? lastObserved : HardwareVolumeLogic.neutral
+        lastObserved = value
+        let dir = HardwareVolumeLogic.direction(observed: value, neutral: reference)
         guard dir != .none else { return }
         onStep?(dir)
         parkAtNeutral()
     }
 
     private func parkAtNeutral() {
-        ignoreUntil = Date().addingTimeInterval(0.2)
         setSystemVolume(HardwareVolumeLogic.neutral)
     }
 

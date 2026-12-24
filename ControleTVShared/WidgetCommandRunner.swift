@@ -19,31 +19,24 @@ enum WidgetCommandRunner {
 
         let actionLabel = displayLabel(for: key)
 
-        // For Power, also fire Wake-on-LAN in case the TV is asleep on LAN.
-        if key == .power, let mac = device.macAddress, !mac.isEmpty {
-            _ = try? WakeOnLAN.wake(macAddress: mac, ipAddress: device.hasLocalAddress ? device.ipAddress : nil)
-        }
-
-        var succeeded = false
-        if device.hasLocalAddress {
-            switch device.brand {
-            case .samsung:
-                succeeded = await sendSamsungLocal(device: device, payload: await MainActor.run { SamsungTVController.makeKeyPayload(key: SamsungTVController.samsungKeyCode(for: key)) })
-            case .lg:
-                succeeded = await sendLGLocalKey(device: device, key: key)
-            }
-        }
-
+        var succeeded = await sendLocalKey(key, to: device)
+        let sentLocally = succeeded
         if !succeeded, device.hasCloudLink {
             succeeded = await sendCloudKey(device: device, key: key)
         }
 
-        let status = succeeded ? actionLabel : "Sem conexão"
+        var status = succeeded ? actionLabel : "Sem conexão"
+        // The TV is off the network: wake it. Never combined with the power key, which would turn it off again.
+        if key == .power, !succeeded, let mac = device.macAddress, !mac.isEmpty,
+           (try? WakeOnLAN.wake(macAddress: mac, ipAddress: device.hasLocalAddress ? device.ipAddress : nil)) != nil {
+            succeeded = true
+            status = "Ligando"
+        }
         AppGroup.recordWidgetAction(status)
         await LiveActivityManager.updateRunningActivities(
             tvName: device.name,
             brand: device.brand,
-            transportLabel: succeeded ? (device.hasLocalAddress ? "Wi-Fi" : "Nuvem") : "Sem conexão",
+            transportLabel: succeeded ? (sentLocally || status == "Ligando" ? "Wi-Fi" : "Nuvem") : "Sem conexão",
             lastAction: status
         )
         #if canImport(WidgetKit)
@@ -70,7 +63,7 @@ enum WidgetCommandRunner {
             if device.hasLocalAddress {
                 switch device.brand {
                 case .samsung:
-                    let o = await StreamingAppLauncher.launchSamsungLocal(ip: device.ipAddress, token: device.authToken, candidates: [appId], installed: [])
+                    let o = await StreamingAppLauncher.launchSamsungLocal(device: device, service: nil, candidates: [appId], installed: [])
                     succeeded = o.success
                 case .lg:
                     let o = await StreamingAppLauncher.launchLGLocal(device: device, service: nil, fallbackCandidates: [appId])
@@ -134,247 +127,94 @@ enum WidgetCommandRunner {
         }
     }
 
-    // MARK: - Samsung One-Shot Local Send
+    // MARK: - Local network
 
-    private static func sendSamsungLocal(device: TVDevice, payload: [String: Any]) async -> Bool {
-        if await sendSamsungAttempt(device: device, secure: true, payload: payload) {
-            return true
+    static func sendLocalKey(_ key: RemoteKey, to device: TVDevice, ports: TVPorts? = nil) async -> Bool {
+        // The power key is a toggle: with the TV off the network there is nothing to toggle.
+        if key == .power, device.brand == .samsung, ports == nil,
+           await SamsungTVController.fetchPower(ip: device.ipAddress) == .unreachable { return false }
+        guard let socket = await OneShotTVSocket.open(device, ports: ports) else { return false }
+        let sent: Bool
+        switch device.brand {
+        case .samsung:
+            sent = await socket.send(TVMessage(await SamsungTVController.makeKeyPayload(key: SamsungTVController.samsungKeyCode(for: key))))
+            // Closing right away can drop the key before the TV handles it.
+            if sent { try? await Task.sleep(nanoseconds: 250_000_000) }
+        case .lg:
+            sent = await sendLGKey(key, through: socket)
         }
-        if LocalNetworkTLSDelegate.consumeRejection(for: device.ipAddress) {
-            return false
-        }
-        return await sendSamsungAttempt(device: device, secure: false, payload: payload)
+        await socket.close()
+        return sent
     }
 
-    private static func sendSamsungAttempt(device: TVDevice, secure: Bool, payload: [String: Any]) async -> Bool {
-        guard let url = await SamsungTVController.buildWebSocketURL(ip: device.ipAddress, secure: secure, token: device.authToken),
-              let jsonData = try? JSONSerialization.data(withJSONObject: payload),
-              let jsonString = String(data: jsonData, encoding: .utf8) else {
-            return false
+    private static func sendLGKey(_ key: RemoteKey, through socket: OneShotTVSocket) async -> Bool {
+        func run(_ uri: String, _ payload: [String: Any]? = nil) async -> Bool {
+            await socket.request(uri, payload: payload)?.isAccepted ?? false
         }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 1.6
-        config.timeoutIntervalForResource = 2.5
-        let delegate = LocalNetworkTLSDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        let ws = session.webSocketTask(with: url)
-        ws.resume()
-        defer {
-            ws.cancel(with: .goingAway, reason: nil)
-            session.invalidateAndCancel()
-        }
-
-        do {
-            // Wait for initial ms.channel.connect with ~1.5s timeout
-            let connected = try await withTimeout(seconds: 1.5) {
-                let msg = try await ws.receive()
-                if case .string(let text) = msg,
-                   let data = text.data(using: .utf8),
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let event = obj["event"] as? String {
-                    return event == "ms.channel.connect"
-                }
-                return true
-            }
-            guard connected else { return false }
-
-            try await ws.send(.string(jsonString))
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    // MARK: - LG One-Shot Local Send
-
-    private static func sendLGLocalKey(device: TVDevice, key: RemoteKey) async -> Bool {
         switch key {
-        case .power:
-            return await sendLGLocalSSAP(device: device, uri: "ssap://system/turnOff")
-        case .volumeUp:
-            return await sendLGLocalSSAP(device: device, uri: "ssap://audio/volumeUp")
-        case .volumeDown:
-            return await sendLGLocalSSAP(device: device, uri: "ssap://audio/volumeDown")
+        case .power: return await run("ssap://system/turnOff")
+        case .volumeUp: return await run("ssap://audio/volumeUp")
+        case .volumeDown: return await run("ssap://audio/volumeDown")
+        case .channelUp: return await run("ssap://tv/channelUp")
+        case .channelDown: return await run("ssap://tv/channelDown")
         case .mute:
-            return await sendLGLocalSSAP(device: device, uri: "ssap://audio/setMute", payload: ["mute": true])
-        case .play, .playPause:
-            return await sendLGLocalSSAP(device: device, uri: "ssap://media.controls/play")
-        case .pause:
-            return await sendLGLocalSSAP(device: device, uri: "ssap://media.controls/pause")
+            let volume = await socket.request("ssap://audio/getVolume")?.payload
+            let muted = volume?["muted"] as? Bool
+                ?? (volume?["volumeStatus"] as? [String: Any])?["muteStatus"] as? Bool ?? false
+            return await run("ssap://audio/setMute", ["mute": !muted])
+        case .playPause:
+            let players = await socket.request("ssap://com.webos.media/getForegroundAppInfo", timeout: 1)?
+                .payload?["foregroundAppInfo"] as? [[String: Any]] ?? []
+            let pause = await LGTVController.shouldPause(players: players) ?? !AppGroup.widgetPaused
+            AppGroup.widgetPaused = pause
+            return await run(pause ? "ssap://media.controls/pause" : "ssap://media.controls/play")
+        case .play: return await run("ssap://media.controls/play")
+        case .pause: return await run("ssap://media.controls/pause")
+        case .stop: return await run("ssap://media.controls/stop")
+        case .rewind: return await run("ssap://media.controls/rewind")
+        case .fastForward: return await run("ssap://media.controls/fastForward")
         default:
-            if let buttonName = await LGTVController.pointerButtonName(for: key) {
-                return await sendLGLocalPointerButton(device: device, buttonName: buttonName)
-            }
-            return false
-        }
-    }
-
-    private static func sendLGLocalSSAP(device: TVDevice, uri: String, payload: [String: Any]? = nil) async -> Bool {
-        if await sendLGAttempt(device: device, secure: true, uri: uri, payload: payload, pointerButton: nil) {
-            return true
-        }
-        if LocalNetworkTLSDelegate.consumeRejection(for: device.ipAddress) {
-            return false
-        }
-        return await sendLGAttempt(device: device, secure: false, uri: uri, payload: payload, pointerButton: nil)
-    }
-
-    private static func sendLGLocalPointerButton(device: TVDevice, buttonName: String) async -> Bool {
-        if await sendLGAttempt(device: device, secure: true, uri: nil, payload: nil, pointerButton: buttonName) {
-            return true
-        }
-        if LocalNetworkTLSDelegate.consumeRejection(for: device.ipAddress) {
-            return false
-        }
-        return await sendLGAttempt(device: device, secure: false, uri: nil, payload: nil, pointerButton: buttonName)
-    }
-
-    private static func sendLGAttempt(
-        device: TVDevice,
-        secure: Bool,
-        uri: String?,
-        payload: [String: Any]?,
-        pointerButton: String?
-    ) async -> Bool {
-        guard let url = await LGTVController.buildWebSocketURL(ip: device.ipAddress, secure: secure) else {
-            return false
-        }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 1.6
-        config.timeoutIntervalForResource = 3.0
-        let delegate = LocalNetworkTLSDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        let ws = session.webSocketTask(with: url)
-        ws.resume()
-        defer {
-            ws.cancel(with: .goingAway, reason: nil)
-            session.invalidateAndCancel()
-        }
-
-        func sendJSON(_ dict: [String: Any]) async throws {
-            let data = try JSONSerialization.data(withJSONObject: dict)
-            guard let text = String(data: data, encoding: .utf8) else { return }
-            try await ws.send(.string(text))
-        }
-
-        do {
-            try await withTimeout(seconds: 1.8) {
-                try await sendJSON(await LGTVController.makeHelloPayload(id: "w_hello"))
-                // Read hello response (or error) then register
-                _ = try? await ws.receive()
-                try await sendJSON(await LGTVController.makeRegisterPayload(id: "w_reg", clientKey: device.authToken))
-
-                // Wait until registered
-                for _ in 0..<4 {
-                    let msg = try await ws.receive()
-                    if case .string(let text) = msg,
-                       let data = text.data(using: .utf8),
-                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let type = obj["type"] as? String {
-                        if type == "registered" { return }
-                        if type == "error" { throw URLError(.userAuthenticationRequired) }
-                    }
-                }
-            }
-
-            if let uri {
-                var req: [String: Any] = ["id": "w_cmd", "type": "request", "uri": uri]
-                if let payload { req["payload"] = payload }
-                try await sendJSON(req)
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                return true
-            }
-
-            if let pointerButton {
-                let req: [String: Any] = [
-                    "id": "w_ptr",
-                    "type": "request",
-                    "uri": "ssap://com.webos.service.networkinput/getPointerInputSocket"
-                ]
-                try await sendJSON(req)
-                let socketURL: URL? = try await withTimeout(seconds: 1.2) {
-                    for _ in 0..<4 {
-                        let msg = try await ws.receive()
-                        if case .string(let text) = msg,
-                           let data = text.data(using: .utf8),
-                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           let pl = obj["payload"] as? [String: Any],
-                           let path = pl["socketPath"] as? String,
-                           let u = URL(string: path) {
-                            return u
-                        }
-                    }
-                    return nil
-                }
-                guard let socketURL else { return false }
-                let ptr = session.webSocketTask(with: socketURL)
-                ptr.resume()
-                defer { ptr.cancel(with: .goingAway, reason: nil) }
-                try await ptr.send(.string(await LGTVController.makePointerButtonFrame(name: pointerButton)))
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                return true
-            }
-            return false
-        } catch {
-            return false
+            guard let name = await LGTVController.pointerButtonName(for: key),
+                  let reply = await socket.request("ssap://com.webos.service.networkinput/getPointerInputSocket"),
+                  let url = (reply.payload?["socketPath"] as? String).flatMap(URL.init(string:)) else { return false }
+            return await socket.sendOnce(text: await LGTVController.makePointerButtonFrame(name: name), to: url)
         }
     }
 
     // MARK: - Cloud Fallback
 
+    @MainActor
     private static func sendCloudKey(device: TVDevice, key: RemoteKey) async -> Bool {
-        guard let cid = device.cloudDeviceId, !cid.isEmpty, let provider = device.cloudProvider else {
-            return false
-        }
-        switch provider {
-        case .smartThings:
-            guard let token = KeychainStore.read(.smartThingsPAT) else { return false }
-            let client = SmartThingsClient(token: token)
-            do {
-                if key == .power {
-                    try await client.send(deviceId: cid, capability: "switch", command: "off")
-                    return true
+        guard let cid = device.cloudDeviceId, !cid.isEmpty, let provider = device.cloudProvider else { return false }
+        do {
+            switch provider {
+            case .smartThings:
+                try await CloudAccounts().withSmartThings { client in
+                    switch key {
+                    case .power:
+                        let isOn = try await client.status(deviceId: cid).power == "on"
+                        try await client.send(deviceId: cid, capability: "switch", command: isOn ? "off" : "on")
+                    case .mute:
+                        let muted = try await client.status(deviceId: cid).muted ?? false
+                        try await client.send(deviceId: cid, capability: "audioMute", command: muted ? "unmute" : "mute")
+                    default:
+                        var key = key
+                        if key == .playPause {
+                            AppGroup.widgetPaused.toggle()
+                            key = AppGroup.widgetPaused ? .pause : .play
+                        }
+                        guard let cmd = SmartThingsAPI.command(for: key) else { throw CloudError.unsupported }
+                        try await client.send(deviceId: cid, capability: cmd.capability, command: cmd.command, arguments: cmd.arguments)
+                    }
                 }
-                if key == .mute {
-                    try await client.send(deviceId: cid, capability: "audioMute", command: "mute")
-                    return true
-                }
-                guard let cmd = SmartThingsAPI.command(for: key) else { return false }
-                try await client.send(deviceId: cid, capability: cmd.capability, command: cmd.command, arguments: cmd.arguments)
-                return true
-            } catch {
-                return false
-            }
-
-        case .lgThinQ:
-            guard let token = KeychainStore.read(.lgThinQPAT),
-                  let payload = LGThinQAPI.controlPayload(for: key, currentPower: "POWER_ON") else {
-                return false
-            }
-            do {
+            case .lgThinQ:
+                guard let token = KeychainStore.read(.lgThinQPAT),
+                      let payload = LGThinQAPI.controlPayload(for: key, currentPower: "POWER_ON") else { return false }
                 try await LGThinQClient(token: token).control(deviceId: cid, payload: payload)
-                return true
-            } catch {
-                return false
             }
-        }
-    }
-
-    private static func withTimeout<T: Sendable>(seconds: Double, operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw URLError(.timedOut)
-            }
-            guard let first = try await group.next() else {
-                throw URLError(.timedOut)
-            }
-            group.cancelAll()
-            return first
+            return true
+        } catch {
+            return false
         }
     }
 }

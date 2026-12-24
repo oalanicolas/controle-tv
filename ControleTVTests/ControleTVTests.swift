@@ -510,15 +510,4 @@ extension ControleTVTests {
         XCTAssertFalse(MACAddress.matches(nil, "AA:BB:CC:11:22:33"))
         XCTAssertNil(MACAddress.normalized("123"))
     }
-
-    func testAddressRefreshIdentity() {
-        let saved = TVDevice(name: "[TV] Sala", brand: .samsung, ipAddress: "192.168.1.42", macAddress: "AA:BB:CC:11:22:33")
-        let moved = TVDevice(name: "[TV] Sala", brand: .samsung, ipAddress: "192.168.1.57", macAddress: "aa:bb:cc:11:22:33")
-        let other = TVDevice(name: "[TV] Quarto", brand: .samsung, ipAddress: "192.168.1.58", macAddress: "AA:BB:CC:99:99:99")
-        XCTAssertTrue(TVAddressRefresher.isSameTV(saved, moved, strict: true))
-        XCTAssertFalse(TVAddressRefresher.isSameTV(saved, other, strict: true))
-        let lgSaved = TVDevice(name: "LG webOS (192.168.1.60)", brand: .lg, ipAddress: "192.168.1.60")
-        let lgFound = TVDevice(name: "LG webOS (192.168.1.61)", brand: .lg, ipAddress: "192.168.1.61")
-        XCTAssertFalse(TVAddressRefresher.isSameTV(lgSaved, lgFound, strict: true))
-    }
 }

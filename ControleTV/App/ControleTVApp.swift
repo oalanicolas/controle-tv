@@ -5,6 +5,8 @@ struct ControleTVApp: App {
     @StateObject private var store: TVStore
     @StateObject private var viewModel: RemoteViewModel
 
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         let tvStore = TVStore()
         let discovery = TVDiscoveryService()
@@ -16,6 +18,13 @@ struct ControleTVApp: App {
         WindowGroup {
             MainRemoteView(viewModel: viewModel, store: store)
                 .preferredColorScheme(.dark)
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background: viewModel.appDidEnterBackground()
+                    case .active: viewModel.appDidBecomeActive()
+                    default: break
+                    }
+                }
         }
     }
 }

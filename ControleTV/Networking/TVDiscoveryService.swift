@@ -94,6 +94,7 @@ final class TVDiscoveryService: ObservableObject {
                 current.name = device.name
             }
             if current.macAddress == nil { current.macAddress = device.macAddress }
+            if current.networkId == nil { current.networkId = device.networkId }
             if current.modelName == nil { current.modelName = device.modelName }
             discoveredTVs[idx] = current
         } else {
@@ -208,10 +209,74 @@ final class TVDiscoveryService: ObservableObject {
                 name: "LG webOS (\(ip))",
                 brand: .lg,
                 ipAddress: ip,
-                modelName: "LG Smart TV"
+                modelName: "LG Smart TV",
+                networkId: await lgNetworkId(ip: ip, secure: open3001)
             )
         }
         return nil
+    }
+
+    /// Asks an LG TV who it is. "hello" needs no pairing and shows nothing on the screen.
+    nonisolated static func lgNetworkId(ip: String, secure: Bool, port: Int? = nil) async -> String? {
+        guard let url = await LGTVController.buildWebSocketURL(ip: ip, secure: secure, port: port),
+              let hello = try? JSONSerialization.data(withJSONObject: ["type": "hello", "id": "hello_0", "payload": [String: Any]()])
+        else { return nil }
+        let session = URLSession(configuration: .ephemeral, delegate: DiscoveryTLSDelegate(), delegateQueue: nil)
+        let task = session.webSocketTask(with: url)
+        task.resume()
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        defer {
+            timeout.cancel()
+            task.cancel(with: .goingAway, reason: nil)
+            session.invalidateAndCancel()
+        }
+        do {
+            try await task.send(.string(String(decoding: hello, as: UTF8.self)))
+            guard case .string(let text) = try await task.receive(),
+                  let json = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
+            return await LGTVController.extractNetworkId(from: json)
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Finding a saved TV that changed address
+
+    enum LocateResult: Equatable {
+        case moved(String)
+        case sameAddress
+        case notFound
+    }
+
+    /// Scans the Wi-Fi network for a saved TV, without touching the published results.
+    static func locate(_ tv: TVDevice) async -> LocateResult {
+        guard tv.networkId != nil || tv.macAddress != nil, let localIP = localWiFiIPv4(wifiOnly: true) else { return .notFound }
+        let prefix = localIP.split(separator: ".").dropLast().joined(separator: ".")
+        let hosts = (1...254).map { "\(prefix).\($0)" }.filter { $0 != localIP }
+        return await locate(tv, hosts: hosts) { await probeHost(ip: $0) }
+    }
+
+    static func locate(
+        _ tv: TVDevice, hosts: [String], probe: @escaping @Sendable (String) async -> TVDevice?
+    ) async -> LocateResult {
+        await withTaskGroup(of: TVDevice?.self) { group in
+            var iterator = hosts.makeIterator()
+            for _ in 0..<32 {
+                if let ip = iterator.next() { group.addTask { await probe(ip) } }
+            }
+            for await found in group {
+                if let found, tv.isSameTV(as: found) == true {
+                    group.cancelAll()
+                    return found.ipAddress == tv.ipAddress ? .sameAddress : .moved(found.ipAddress)
+                }
+                if Task.isCancelled { break }
+                if let ip = iterator.next() { group.addTask { await probe(ip) } }
+            }
+            return .notFound
+        }
     }
 
     private static func probeSamsung(ip: String) async -> TVDevice? {
@@ -233,7 +298,8 @@ final class TVDiscoveryService: ObservableObject {
                 brand: .samsung,
                 ipAddress: ip,
                 macAddress: info.wifiMac,
-                modelName: info.modelName
+                modelName: info.modelName,
+                networkId: info.networkId
             )
         } catch {
             return nil
@@ -280,7 +346,7 @@ final class TVDiscoveryService: ObservableObject {
 
     // MARK: - Local Wi-Fi IPv4 via getifaddrs
 
-    static func localWiFiIPv4() -> String? {
+    static func localWiFiIPv4(wifiOnly: Bool = false) -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
@@ -308,7 +374,7 @@ final class TVDiscoveryService: ObservableObject {
                         if name == "en0" {
                             return ip
                         }
-                        if fallbackIP == nil {
+                        if !wifiOnly, fallbackIP == nil {
                             fallbackIP = ip
                         }
                     }
@@ -317,5 +383,21 @@ final class TVDiscoveryService: ObservableObject {
             ptr = interface.ifa_next
         }
         return fallbackIP
+    }
+}
+
+/// Accepts a LAN TV's self-signed certificate just to read its public identity. Never used to send credentials.
+private final class DiscoveryTLSDelegate: NSObject, URLSessionDelegate {
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           LocalNetworkTLSDelegate.isPrivateLANIPv4(space.host), let trust = space.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }
