@@ -285,6 +285,14 @@ final class ConnectionTests: XCTestCase {
         controller.disconnect()
     }
 
+    func testLGDiscoveryGivesUpWhenTheTVNeverAnswers() async throws {
+        try await tv.start() // accepts the connection and stays silent
+        let start = Date()
+        let silent = await TVDiscoveryService.lgNetworkId(ip: host, secure: false, port: tv.port)
+        XCTAssertNil(silent)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4, "A descoberta LG ficou presa esperando a TV muda")
+    }
+
     func testMACExtractionPrefersAdapterInUse() {
         let both: [String: Any] = ["wiredInfo": ["macAddress": "11:22:33:44:55:66"], "wifiInfo": ["macAddress": "aa:bb:cc:dd:ee:ff"]]
         XCTAssertEqual(LGTVController.extractMAC(from: both, wiredIsConnected: true), "11:22:33:44:55:66")

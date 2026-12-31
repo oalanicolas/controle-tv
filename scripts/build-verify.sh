@@ -15,6 +15,9 @@ mkdir -p "$SCREENS_DIR"
 echo "=== 0. Checking project.yml against ControleTV.xcodeproj ==="
 python3 "$PROJECT_DIR/scripts/check-project-sync.py"
 
+echo "=== 0b. Checking WebSocket receive() timeouts ==="
+python3 "$PROJECT_DIR/scripts/check-websocket-receive.py"
+
 echo "=== 1. Generating Xcode project with xcodegen ==="
 if command -v xcodegen >/dev/null; then
   xcodegen generate
