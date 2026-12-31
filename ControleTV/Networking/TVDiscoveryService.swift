@@ -217,30 +217,21 @@ final class TVDiscoveryService: ObservableObject {
     }
 
     /// Asks an LG TV who it is. "hello" needs no pairing and shows nothing on the screen.
+    /// Uses OneShotTVSocket so a silent TV cannot pin the scan on `receive()`.
     nonisolated static func lgNetworkId(ip: String, secure: Bool, port: Int? = nil) async -> String? {
-        guard let url = await LGTVController.buildWebSocketURL(ip: ip, secure: secure, port: port),
-              let hello = try? JSONSerialization.data(withJSONObject: ["type": "hello", "id": "hello_0", "payload": [String: Any]()])
-        else { return nil }
-        let session = URLSession(configuration: .ephemeral, delegate: DiscoveryTLSDelegate(), delegateQueue: nil)
-        let task = session.webSocketTask(with: url)
-        task.resume()
-        let timeout = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            task.cancel(with: .goingAway, reason: nil)
+        guard let url = await LGTVController.buildWebSocketURL(ip: ip, secure: secure, port: port) else { return nil }
+        let socket = OneShotTVSocket(url: url, delegate: DiscoveryTLSDelegate())
+        let watchdog = Task {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            await socket.close()
         }
-        defer {
-            timeout.cancel()
-            task.cancel(with: .goingAway, reason: nil)
-            session.invalidateAndCancel()
-        }
-        do {
-            try await task.send(.string(String(decoding: hello, as: UTF8.self)))
-            guard case .string(let text) = try await task.receive(),
-                  let json = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
-            return await LGTVController.extractNetworkId(from: json)
-        } catch {
-            return nil
-        }
+        let hello = TVMessage(["type": "hello", "id": "hello_0", "payload": [String: Any]()])
+        let sent = await socket.send(hello)
+        let reply = sent ? await socket.wait(2) { _ in true } : nil
+        watchdog.cancel()
+        await socket.close()
+        guard let reply else { return nil }
+        return await LGTVController.extractNetworkId(from: reply.json)
     }
 
     // MARK: - Finding a saved TV that changed address

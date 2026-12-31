@@ -14,14 +14,24 @@ struct TVMessage: @unchecked Sendable {
 actor OneShotTVSocket {
     private let session: URLSession
     private let task: URLSessionWebSocketTask
-    private let tls: LocalNetworkTLSDelegate
+    private let tls: LocalNetworkTLSDelegate?
     private var inbox: [TVMessage] = []
     private(set) var receivedMessage = false
     private var isClosed = false
 
     init(url: URL, pinKey: String) {
-        tls = LocalNetworkTLSDelegate(pinKey: pinKey)
+        let tls = LocalNetworkTLSDelegate(pinKey: pinKey)
+        self.tls = tls
         session = URLSession(configuration: .ephemeral, delegate: tls, delegateQueue: nil)
+        task = session.webSocketTask(with: url)
+        task.resume()
+        Task { await self.pump() }
+    }
+
+    /// Short-lived socket with a caller-supplied TLS delegate, used by discovery to read a TV identity.
+    init(url: URL, delegate: URLSessionDelegate) {
+        self.tls = nil
+        session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         task = session.webSocketTask(with: url)
         task.resume()
         Task { await self.pump() }
@@ -77,7 +87,7 @@ actor OneShotTVSocket {
         return sent
     }
 
-    func trust() { tls.commitPin() }
+    func trust() { tls?.commitPin() }
 
     func close() {
         isClosed = true
